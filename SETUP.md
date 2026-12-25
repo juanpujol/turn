@@ -25,11 +25,11 @@ Find the instructions file that you read in every project, such as a global `AGE
 ```md
 ## Heavy commands
 
-Put `turn` in front of every heavy command: tests, type checks, linters, builds, package installs, and `git commit` or `git push` when their hooks run such checks. Example: `turn npm test`.
+Put `turn` in front of every command that usually works for more than about five seconds: test suites, type checks, linters, builds, package installs, and `git commit` or `git push` when their hooks run such checks. Example: `turn npm test`.
 
 - It waits for a free place and then runs the command unchanged. Waiting is normal. Never leave `turn` out to skip the line.
 - Waiting counts against your time limit for a command. Run it in the background and wait for it to end. A command that is cut off loses its place.
-- Never use it for light commands, or for commands that do not end, such as servers and watchers.
+- Never use it for short commands, or for commands that do not end, such as servers and watchers.
 - `turn status` shows what runs and what waits.
 ```
 
