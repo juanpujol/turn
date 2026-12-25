@@ -191,5 +191,5 @@ fn worst(values: Vec<(u64, u64)>) -> str {
     "-|-"
 }
 
-/// 123 as "1.2".
-fn times(hundredths: u64) -> str { "${hundredths / 100}.${hundredths / 10 % 10}" }
+/// 125 as "1.3".
+fn times(hundredths: u64) -> str { "${(hundredths + 5) / 100}.${(hundredths + 5) / 10 % 10}" }

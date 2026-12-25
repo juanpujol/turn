@@ -48,12 +48,12 @@ wait
 table() { # TITLE SPEED LOG-OR-SEED
     printf '\n%s\n' "$1"
     {
-        echo "rule|slowdown|9 of 10|worst|waited, s|too full, s|small job (estimate)|worst|commands"
+        echo "rule|slowdown|9 of 10|worst|waited, s|too full, s|small job, 9 of 10 (estimate)|worst|commands"
         for ((v = 0; v <= last; v++)); do echo "${variants[v]}|$(nice -n 19 "$top/$v/compare" $threads "$2" "$3")"; done
         [[ $3 == */log && $2 == 1 ]] && awk '
             $4 == "waited" && $6 == "ran" { w = $5 + 0; r = $7 + 0; if (!r) r = 0.05; n++; all += w; sum += s[n] = (w + r) / r }
             END { while (++i < n) for (j = i; j && s[j] > s[j + 1]; j--) { t = s[j]; s[j] = s[j + 1]; s[j + 1] = t }
-                  printf "what the log says|%.1f|%.1f|%.1f|%d|-|-|-|%d\n", sum / n, s[n - int(n / 10)], s[n], all, n }' "$3"
+                  printf "the log itself (0.0 s counts as 0.05)|%.1f|%.1f|%.1f|%d|-|-|-|%d\n", sum / n, s[n - int(n / 10)], s[n], all, n }' "$3"
     } | column -t -s '|'
 }
 if [[ $log ]]; then
