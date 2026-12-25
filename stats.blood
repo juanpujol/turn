@@ -4,8 +4,8 @@ namespace turn
 /// What the commands with one program name have in common. Times are in tenths of a second.
 struct Sum { name: str, count: u64 = 0, ran: u64 = 0, cpu: u64 = 0 }
 
-/// Sums up `log`. Lines without a program and an end are of older versions or of commands nobody saw
-/// end: only the latter are counted.
+/// Sums up the lines of `log` that are whole and have a processor time. Counts those of commands that
+/// nobody saw end. Leaves out the rest, such as lines of older versions.
 pub fn stats(log: str) -> str {
     let sums: Vec<Sum> = []
     let all = Sum { name: "" }
@@ -15,14 +15,14 @@ pub fn stats(log: str) -> str {
     let waited: u64 = 0
     let longest: u64 = 0
     for line in log.lines() {
-        let w = line.split(" ")
-        if line.contains(" ended unseen within ") || line.contains(" stopped waiting within ") { unseen += 1 }
         // WHEN KIND PROGRAM waited 1.0s ran 2.0s exit 0 cpu 3.0s
-        if w.len() < 11 || w[3] != "waited" || w[9] != "cpu" { continue }
-        if since == "" { since = w[0].clone() }
-        let wait = parse_tenths(w[4])
-        let ran = parse_tenths(w[6])
-        let cpu = parse_tenths(w[10])
+        let w = line.split(" ")
+        if w.len() == 7 && w[5] == "within" { unseen += 1 }
+        if w.len() < 11 || w[3] != "waited" || w[5] != "ran" || w[7] != "exit" || w[9] != "cpu" { continue }
+        let .Some(wait) = parse_tenths(w[4]) else { continue }
+        let .Some(ran) = parse_tenths(w[6]) else { continue }
+        let .Some(cpu) = parse_tenths(w[10]) else { continue }
+        if since == "" || w[0].cmp(since) is .Less { since = w[0].clone() }
         if wait >= 10 { waiting += 1 }
         waited += wait
         if wait > longest { longest = wait }
@@ -31,16 +31,14 @@ pub fn stats(log: str) -> str {
         if i == sums.len() { sums.push(Sum { name: w[2].clone() }) }
         sums[i].add(ran, cpu)
     }
-    if all.count == 0 { return "no command has ended yet\n" }
-    let out = "${all.count} commands since $since, $unseen more ended unseen\n"
-    out.push("$waiting waited a second or more: ${whole(waited)} in all, ${whole(longest)} at most\n")
-    out.push("they ran ${whole(all.ran)} and used ${all.threads()} processor threads on average\n\n")
+    if all.count == 0 { return "nothing to sum up yet\n" }
+    let out = "${all.count} commands since $since, and $unseen that nobody saw end\n"
+    out.push("$waiting waited a second or more; all waited ${show(waited)} together, one ${show(longest)} at most\n")
+    out.push("they ran ${show(all.ran)} and used ${show(all.cpu)} of processor time${all.threads()}\n\n")
     out.push("most processor time:\n")
     sums.sort_by({ a, b => b.cpu.cmp(a.cpu) })
     sums.truncate(5)
-    for s in sums {
-        out.push("  ${s.name}: ${whole(s.cpu)} in ${s.count} commands, ${s.threads()} threads on average\n")
-    }
+    for s in sums { out.push("  ${s.name}: ${show(s.cpu)} in ${s.count} commands${s.threads()}\n") }
     out
 }
 
@@ -50,16 +48,20 @@ priv fn Sum.add(mut s: Sum, ran: u64, cpu: u64) {
     s.cpu += cpu
 }
 
-/// Processor time for each second that passed, with one decimal.
+/// How many processor threads that is on average, when it ran long enough to tell.
 priv fn Sum.threads(s: Sum) -> str {
-    let n = s.cpu * 10 / (if s.ran == 0 { 1 } else { s.ran })
-    "${n / 10}.${n % 10}"
+    if s.ran < 50 { return "" }
+    let n = s.cpu * 10 / s.ran
+    ", ${n / 10}.${n % 10} threads on average"
 }
 
-priv fn whole(tenths: u64) -> str { "${tenths / 10}s" }
+priv fn show(tenths: u64) -> str { "${tenths / 10}.${tenths % 10}s" }
 
-/// "12.3s", also with a colon behind it, as 123.
-priv fn parse_tenths(word: str) -> u64 {
-    let digits = word.replace(":", "").replace("s", "").replace(".", "")
-    std.num.parse_u64(digits) ?? 0
+/// "12.3s", also with a colon behind it, as 123. Nothing else, and no more than thirty years.
+priv fn parse_tenths(word: str) -> Option<u64> {
+    let end = word.find("s") catch { _ => return .None }
+    if end < 3 || end > 11 || word.byte(end - 2) != '.' || (word[end + 1..] != "" && word[end + 1..] != ":") { return .None }
+    let whole = std.num.parse_u64(word[..end - 2]) catch { _ => return .None }
+    let rest = std.num.parse_u64(word[end - 1..end]) catch { _ => return .None }
+    .Some(whole * 10 + rest)
 }

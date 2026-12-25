@@ -78,7 +78,7 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 2026-12-25T15:46:10Z other bun ended unseen within 90s
 ```
 
-- `cpu` is the processor time of the command and of all processes it waited for. More than `ran` means that it used several processor threads. Work that it hands to a service, such as a container, is not in it.
+- `cpu` is the processor time of the command and of all processes it waited for. More than `ran` means that it used several processor threads. Work that it hands to a service, such as a container, or leaves behind when it ends is not in it.
 - After a `terminal` command that ended normally come its parent programs.
 - The last two are for a `turn` that was killed or found the queue broken, so nobody told the queue how it ended. The next `turn` that looks writes them, and the time is the most it can have been. Its command may still be running.
 - The log is for measuring, not for keeping books: a line that cannot be written is lost.
@@ -86,7 +86,7 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 
 ## Does it help you?
 
-`turn stats` shows what goes through the queue. How slow the computer feels to everything else is a different question: `./probe.sh LABEL >>probe.log` times one small fixed job. Run it every few minutes, with and without `turn`, and compare.
+`turn stats` shows what goes through the queue. It does not show what happens outside the queue. For that, `./probe.sh LABEL >>probe.log` times one small fixed job. Run it every few minutes on the same computer, by turns with and without `turn`, and compare.
 
 ## Build it yourself
 
@@ -110,7 +110,8 @@ blood build turn.main -o ./turn
 - A command in a container, or in a sandbox that hides its parent processes, cannot see a `turn` outside it. Put `turn` inside only, or the inner one waits for the outer one.
 - The queue folder must be a real folder without any permissions for group and others; access lists are not checked. Otherwise `turn` warns and runs without a place. `turn` makes it right by itself; make it with mode 0700 if something else has to make it first.
 - A TERM or HUP sent to the whole process group can reach the command twice: once directly and once through `turn`.
-- On Linux, if the caller ignores SIGCHLD, the command's exit code is lost: `turn` says so and returns 1.
+- On Linux, if the caller ignores SIGCHLD, the command's exit code and processor time are lost: `turn` says so and returns 1.
+- To run a program that is called `status` or `stats`, give its path.
 - With a file size limit (`ulimit -f`) that a ticket or `log` would pass, the system stops `turn`: before its command starts, or after it and then the exit code is lost.
 - `log` is never shortened. The system empties its folder at times, on Linux at logout or restart.
 

@@ -1,27 +1,30 @@
 namespace turn
 
-test "stats: sums up a log, also with lines of older versions" {
+test "stats: sums up a log and leaves out what it cannot read" {
     let log = """
         2026-01-02T03:04:05Z check waited 0s
         2026-01-02T03:04:06Z other old waited 9s ran 9s exit 0
-        2026-01-02T03:04:07Z other b waited 0.9s ran 10.0s exit 0 cpu 25.0s
         2026-01-02T03:04:08Z check a waited 1.0s ran 2.0s exit 1 cpu 2.5s
+        2026-01-02T03:04:07Z other b waited 0.9s ran 10.0s exit 0 cpu 25.0s
         2026-01-02T03:04:09Z terminal b waited 0.0s ran 10.0s exit 0 cpu 5.0s: zsh < kitty
-        2026-01-02T03:04:10Z check a waited 12.5s ran 0.0s exit 0 cpu 0.0s
+        2026-01-02T03:04:10Z check a waited 12.5s ran 0.0s exit 0 cpu 0.3s
         2026-01-02T03:04:11Z other c stopped waiting within 75s
         2026-01-02T03:04:12Z other c ended unseen within 75s
+        2026-01-02T03:04:00Z terminal d waited 12s ran 34s exit 0: cpu 5.0s
+        2026-01-02T03:04:00Z other d waited 1.0s ran 1.0s exit 0 cpu 1844674407370955161.5s
+        2026-01-02T03:04:00Z other d waited 1.0s ran 1.0s exit 0 cpu 12
         """
     assert stats(log).lines() == [
-        "4 commands since 2026-01-02T03:04:07Z, 2 more ended unseen",
-        "2 waited a second or more: 14s in all, 12s at most",
-        "they ran 22s and used 1.4 processor threads on average",
+        "4 commands since 2026-01-02T03:04:07Z, and 2 that nobody saw end",
+        "2 waited a second or more; all waited 14.4s together, one 12.5s at most",
+        "they ran 22.0s and used 32.8s of processor time, 1.4 threads on average",
         "",
         "most processor time:",
-        "  b: 30s in 2 commands, 1.5 threads on average",
-        "  a: 2s in 2 commands, 1.2 threads on average",
+        "  b: 30.0s in 2 commands, 1.5 threads on average",
+        "  a: 2.8s in 2 commands",
     ]
 }
 
 test "stats: an empty log" {
-    assert stats("") == "no command has ended yet\n"
+    assert stats("") == "nothing to sum up yet\n"
 }

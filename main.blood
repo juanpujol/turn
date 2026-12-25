@@ -11,7 +11,7 @@ pub fn main() -> u8 {
             say(USAGE)
             return 2
         }
-        if args.len() == 1 && (args[0] == "status" || args[0] == "stats") { return show(args[0]) }
+        if args.len() == 1 && (args[0] == "status" || args[0] == "stats") { return print(args[0]) }
         let above = parents()
         // Inside a job: waiting for a place that this same job holds would never end.
         if above.contains("turn") { return run(args) }
@@ -43,7 +43,7 @@ priv fn warn(what: str, e: std.sys.IoError) needs { std.sys.Stdio } {
     say("turn: $what: $why")
 }
 
-priv fn show(what: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, System } {
+priv fn print(what: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, System } {
     try {
         std.sys.Stdio.write_out(if what == "status" { status(folder())? } else { stats(history(folder())?) })?
         0

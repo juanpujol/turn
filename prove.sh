@@ -209,7 +209,7 @@ P
     "$turn" sh -c 'perl busy; true'
     cpu=$(tail -1 turn/log | sed 's/.* cpu //; s/s$//')
     check "log has the processor time of all its processes ($cpu s)" "$(awk "BEGIN { print ($cpu >= 2.9 && $cpu < 3.6) }")" 1
-    check "stats sums it up" "$("$turn" stats | grep -c "^1 commands since\|used .* processor threads\|  sh: .* in 1 commands")" 3
+    check "stats sums it up" "$("$turn" stats | grep -c "^1 commands since\|^they ran .* and used\|^  sh: .* in 1 commands")" 3
 }
 
 added() {

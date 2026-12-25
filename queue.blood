@@ -167,15 +167,16 @@ priv fn parse(arrived: u64, text: str) -> Option<Ticket> {
     .Some(Ticket { arrived, kind, running, command: text[end + 1..].clone() })
 }
 
-/// What is in `log`, "" when there is none.
+/// The end of `log`, at most the last four million bytes, "" when there is none.
 pub fn history(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open("$dir/log", .ReadNonBlockNoFollow) catch {
         std.sys.IoError { kind: .NotFound, .. } => return "",
         _ => ?,
     }
     defer std.sys.Fs.close_quiet(move file)
+    let size = std.sys.Fs.size(file)?
     let bytes = std.bytes.Bytes.new()
-    let _ = std.sys.Fs.read_at(file, 0, std.sys.Fs.size(file)?, mut bytes)?
+    let _ = std.sys.Fs.read_at(file, size.saturating_sub(4_000_000), 4_000_000, mut bytes)?
     std.text.from_utf8_lossy(bytes)
 }
 
@@ -184,7 +185,7 @@ priv fn program(t: Ticket) -> str { std.path.file_name(t.command.split(" ")[0]) 
 
 priv fn seconds(ns: u64) -> str { "${ns / 1_000_000_000}s" }
 
-pub fn tenths(ns: u64) -> str { "${ns / 1_000_000_000}.${ns / 100_000_000 % 10}s" }
+priv fn tenths(ns: u64) -> str { "${ns / 1_000_000_000}.${ns / 100_000_000 % 10}s" }
 
 /// Adds the line for `t`: when it arrived, its kind, its program and `what` became of it.
 priv fn log(dir: str, t: Ticket, what: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {

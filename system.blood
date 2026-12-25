@@ -64,8 +64,8 @@ priv fn process(pid: str) -> Process needs { std.sys.Fs, std.sys.Process, System
 /// The processor time of the command that ended, with all it started and waited for, in nanoseconds.
 pub fn used() -> u64 needs { System } {
     // `struct rusage`: seconds and microseconds in programs, then in the system. macOS fills only half
-    // of the word for microseconds.
-    let words: [u64; 18] = [0; 18]
+    // of the word for microseconds. musl's struct has room for the future: 34 words instead of 18.
+    let words: [u64; 34] = [0; 34]
     if System.getrusage(CHILDREN, mut words) != 0 { return 0 }
     (words[0] + words[2]) * 1_000_000_000 + ((words[1] & 0xffff_ffff) + (words[3] & 0xffff_ffff)) * 1000
 }
