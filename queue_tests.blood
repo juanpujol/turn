@@ -13,6 +13,15 @@ priv fn begin() needs { std.sys.Fs, std.sys.Clock.TestControl } fails { std.sys.
 priv layer Quiet: Processor needs { std.sys.Clock } { fn load() -> Load { Load { idle: std.sys.Clock.now(), all: std.sys.Clock.now(), threads: 16 } } }
 priv layer Full: Processor needs { std.sys.Clock } { fn load() -> Load { Load { all: std.sys.Clock.now(), threads: 16 } } }
 
+/// Idle processors that take too long to say so.
+priv layer Late: Processor needs { std.sys.Clock, std.sys.Clock.TestControl } {
+    fn load() -> Load {
+        let now = std.sys.Clock.now()
+        std.sys.Clock.Test.advance(std.time.millis(600))
+        Load { idle: now, all: now, threads: 16 }
+    }
+}
+
 /// What `look` tells `p`: "go", or what runs and how many are ahead.
 priv fn told(p: Place) -> str needs { std.sys.Fs, std.sys.Clock, Processor } fails { std.sys.IoError } {
     match look(DIR, p)? { .Go => "go", .Wait { ahead, running } => "$ahead ahead of me, $running" }
@@ -241,6 +250,10 @@ test "queue: with room one more goes every two seconds, and a start in between c
 
 test "queue: without room nobody else goes" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Full } { assert looks_until_open(0)? == (0, 0) }
+}
+
+test "queue: numbers that come late open nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Late } { assert looks_until_open(0)? == (0, 0) }
 }
 
 test "queue: trouble with the shared look opens nothing and lets nobody past" {
