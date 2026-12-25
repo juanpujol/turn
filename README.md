@@ -88,6 +88,10 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 
 `turn stats` shows what goes through the queue. It does not show what happens outside the queue. For that, `./probe.sh LABEL >>probe.log` times one small fixed job. Run it every few minutes on the same computer, by turns with and without `turn`, and compare.
 
+## Compare rules
+
+`sim/variants.sh [log]` replays the commands of a log, and of a made-up day, through variants of the rule on a simulated processor with 16 threads, and shows how long commands waited and how full the processor was. It uses the averages in the log: it does not know bursts within a command, memory, disk, time limits or work outside the queue, and it does not let agents ask later because they waited. So it tells which of two variants waits less, not whether a queue is worth it.
+
 ## Build it yourself
 
 Needs Blood 0.0.23 and Clang; `prove.sh` also needs Perl and `timeout`.
