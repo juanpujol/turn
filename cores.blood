@@ -1,0 +1,48 @@
+/// A processor in numbers, for the simulator and for `compare`. `turn` itself does not use it.
+namespace turn
+
+/// Shares of the processor are counted in thousandths of a thread.
+pub const THREAD: u64 = 1000
+
+/// Something that runs: how much it wants while it runs, and how long it still would, alone.
+@derive(Copy)
+pub struct Work { pub id: u64, pub want: u64, pub left: u64 }
+
+/// When all want more than there is, each gets the same part of what it wants.
+pub struct Cores {
+    pub threads: u64
+    pub now: u64 = 0
+    /// Thousandths of a thread times nanoseconds that nobody used.
+    pub idle: u64 = 0
+    pub works: Vec<Work> = []
+}
+
+pub fn Cores.have(c: Cores) -> u64 { c.threads * THREAD }
+
+pub fn Cores.wanted(c: Cores) -> u64 {
+    let sum: u64 = 0
+    for w in c.works { sum += w.want }
+    sum
+}
+
+/// Moves the time to `now`. Nobody may start or end in between.
+pub fn Cores.forward(mut c: Cores, now: u64) {
+    let all = c.wanted()
+    let have = c.have()
+    let time = now - c.now
+    if all < have { c.idle += (have - all) * time }
+    let done = if all > have { time * have / all } else { time }
+    for w in mut c.works { w.left = w.left.saturating_sub(done) }
+    c.now = now
+}
+
+/// How long work that takes `left` alone takes now, if nothing changes.
+pub fn Cores.takes(c: Cores, left: u64) -> u64 {
+    let all = c.wanted()
+    if all > c.have() { (left * all + c.have() - 1) / c.have() } else { left }
+}
+
+pub fn Cores.start(mut c: Cores, id: u64, want: u64, left: u64) { c.works.push(Work { id, want, left }) }
+
+/// Ends the work `id`, done or not.
+pub fn Cores.end(mut c: Cores, id: u64) { c.works.retain { w => w.id != id } }

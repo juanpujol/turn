@@ -100,7 +100,8 @@ blood build turn.main -o ./turn
 ```
 
 - `blood test` checks the queue on a fake clock and file system, and the rule in every state that four commands of any rank can reach: never more running than places, always one left for `ci`, never a second one without room, somebody may start whenever a waiter could use a free place, and every waiter gets its turn or dies. That last one assumes that jobs end, waiters keep asking and time passes. It does this for computers with 2, 3 and 4 places, while room comes and goes at any moment. The proof covers who may start in `next.blood`, not the look at the processor and the files, locks and processes around it. The order of ranks is tested by example, not proved.
-- `prove.sh` checks those with real processes.
+- `blood test` also runs the real code around the rule in 800 simulated computers with up to ten commands each. A seed decides who comes when, how busy the processor is, and what goes wrong: a `turn` killed or paused at any point, calls that fail, a full disk, late or missing processor numbers, a clock that jumps. It checks that each command runs once, never more than there are places, a second one only after two quiet seconds, and that a free place is taken and everybody gets a turn. The two seconds cannot hold right after a clock jump or when the queue's file `room` cannot be deleted. A paused `turn` that holds the lock lets others run without a place. `blood test -k "sim: 100 worlds" --release --seeds 0:100` searches longer.
+- `prove.sh` checks it with real processes.
 
 ## Limits
 
