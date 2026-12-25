@@ -6,6 +6,8 @@ turn=$(dirname "$self")/turn
 [[ -x $turn ]] || { echo "build ./turn first"; exit 1; }
 unset TURN
 exec </dev/null
+threads=$(getconf _NPROCESSORS_ONLN)
+places=$((threads < 8 ? 2 : 1 + threads / 8))
 
 check() { # name, got, want
     if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; failed=1; fi
@@ -20,11 +22,19 @@ sees() { # Waits up to 5 seconds for a line in `turn status`.
     echo "FAIL  never saw '$1' in turn status"
     failed=1
 }
-hold() { # Takes the place for commands that are not ci. Sets $holder.
+sees_not() { # Waits up to 5 seconds until no line of `turn status` has $1.
+    for _ in {1..100}; do "$turn" status 2>&1 | grep -q "$1" || return; sleep 0.05; done
+    echo "FAIL  still saw '$1' in turn status"
+    failed=1
+}
+hold() { # Takes the two places that need no room, one for ci. Then the next command waits two seconds at least.
+    TURN=ci "$turn" sleep 31 2>/dev/null & keeper=$!
+    sees "running ci.*sleep 31"
     "$turn" sleep 30 2>held & holder=$!
     sees "running other.*sleep 30"
 }
-free() { kill "$holder"; wait "$holder"; }
+free() { kill "$holder"; wait "$holder"; } # Leaves one place.
+free_all() { kill "$keeper"; wait "$keeper" 2>/dev/null; }
 
 crowd() {
     for i in {1..40}; do
@@ -32,10 +42,11 @@ crowd() {
         TURN=${kinds[i % 8]} "$turn" sh -c 'echo "+ $TURN" >>marks; sleep 0.05; echo "- $TURN" >>marks' 2>/dev/null &
     done
     wait
+    # Starts are never two seconds apart, so there is no third. With two places the second is for ci.
     check "40 at once: started, most running, most not ci, left running" "$(awk '
         { d = $1 == "+" ? 1 : -1; n += d; if ($2 != "ci") m += d; s += d > 0 }
         n > most { most = n } m > most_m { most_m = m }
-        END { print s, most, most_m, n }' marks)" "40 1 1 0"
+        END { print s, most, most_m, n }' marks)" "40 2 $((places > 2 ? 2 : 1)) 0"
     check "40 lines in log, all with an end" "$(grep -cE '^[0-9TZ:-]{20} (ci|check|merge|other) sh waited [0-9.]+s ran [0-9.]+s exit 0 cpu [0-9.]+s$' turn/log) $(lines turn/log)" "40 40"
     check "no tickets left" "$(ls turn)" log
     check "the folder is private" "$(ls -ld turn | cut -c1-10)" drwx------
@@ -60,6 +71,7 @@ killed() {
     check "log says who ended unseen and who stopped waiting" "$(cut -d' ' -f2- turn/log | sed -E 's/[0-9.]+s/Ns/g' | sort)" "other sh stopped waiting within Ns
 other sh waited Ns ran Ns exit 0 cpu Ns
 other sleep ended unseen within Ns"
+    free_all
 }
 
 keys() { # Types Ctrl+C after half a second into a real terminal that runs $1.
@@ -84,6 +96,7 @@ S
     { sleep 1; } | in_terminal "$turn sleep 0.7" >/dev/null &
     sees "running terminal.*sleep 0.7 (.*script"
     free
+    free_all
     wait
     check "a terminal command is in log with its parents" "$(grep -c 'terminal [a-z]* waited 0.0s ran [0-9.]*s exit [0-9]* cpu [0-9.]*s: .*script' turn/log)" 3
 }
@@ -98,9 +111,10 @@ messages() {
     sleep 0.3
     free
     wait "$waiter"
-    check "a waiter hears of each change once" "$(cat told)" "turn: waiting, 0 ahead, running: sleep
-turn: waiting, 1 ahead, running: sleep
-turn: waiting, 0 ahead, running: sleep"
+    check "a waiter hears of each change once" "$(cat told)" "turn: waiting, 0 ahead, running: sleep, sleep
+turn: waiting, 1 ahead, running: sleep, sleep
+turn: waiting, 0 ahead, running: sleep, sleep"
+    free_all
     wait
 }
 
@@ -159,6 +173,7 @@ broken() {
     check "folder deleted while waiting: runs once, warns once" "$(cat ran) $(grep -c 'without a place' err)" "ran 1"
     free
     check "folder deleted while running: one warning at the end" "$(grep -c 'no line in log' held) $(lines held)" "1 1"
+    free_all
 }
 busy() {
     "$turn" true
@@ -177,6 +192,8 @@ order() {
         sees "waiting.*echo $kind"
     done
     free
+    sees_not waiting
+    free_all
     wait
     check "merge, check, first come" "$(xargs <ran)" "merge check other ci junk"
 }
@@ -215,21 +232,29 @@ P
     check "stats sums it up" "$("$turn" stats | grep -c "^1 commands since\|^they ran .* and used\|^  sh: .* in 1 commands")" 3
 }
 
-room() { # Needs a computer that is at least half idle, so it can only tell when more places open.
-    threads=$(getconf _NPROCESSORS_ONLN)
-    places=$((threads < 8 ? 2 : 1 + threads / 8))
-    "$turn" sleep 14 & more=($!)
+runs() { # Waits up to $2 seconds until $1 run. Sets $took to the milliseconds since $start.
+    for ((n = $2 * 10; n; n--)); do [[ $("$turn" status | grep -c ^running) == "$1" ]] && break; sleep 0.1; done
+    took=$((($(now) - start) / 1000))
+    ((n))
+}
+room() { # Needs a computer that is at least half idle, so it can only tell when a third one starts.
+    "$turn" sleep 16 & more=($!)
     sees "running other"
+    kinds=(ci) # The last place is for ci.
+    for ((i = 2; i < places; i++)); do kinds=(other "${kinds[@]}"); done
     start=$(now)
-    TURN=ci "$turn" sleep 14 2>/dev/null & more+=($!)
-    for ((i = 1; i < places; i++)); do "$turn" sleep 14 2>/dev/null & more+=($!); done
-    for _ in {1..90}; do [[ $("$turn" status | grep -c ^running) == "$places" ]] && break; sleep 0.1; done
-    took=$((($(now) - start) / 1000000))
-    if [[ $("$turn" status | grep -c ^running) == "$places" ]]; then
+    TURN=${kinds[0]} "$turn" sleep 16 2>/dev/null & more+=($!)
+    runs 2 5
+    check "a second one starts at once ($took ms)" "$((took < 1000))" 1
+    for kind in "${kinds[@]:1}" other; do TURN=$kind "$turn" sleep 16 2>/dev/null & more+=($!); done
+    if ((places == 2)); then
+        sleep 5
+        check "two places: no third" "$("$turn" status | cut -d' ' -f1 | sort | uniq -c | xargs)" "2 running 1 waiting"
+    elif runs "$places" 9; then
         check "with room: $places run, one of them ci, the next waits" "$("$turn" status | cut -d' ' -f1,2 | sort | uniq -c | xargs)" "1 running ci, $((places - 1)) running other, 1 waiting other,"
-        check "each took two quiet seconds ($took s in all)" "$((took >= 2 * (places - 1)))" 1
+        check "each after the second took two quiet seconds ($took ms in all)" "$((took >= 2000 * (places - 2)))" 1
     else
-        echo "time  no room on this computer now: not tested that more places open"
+        echo "time  no room on this computer now: not tested that a third one starts"
     fi
     kill "${more[@]}"
     wait 2>/dev/null

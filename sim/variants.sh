@@ -31,8 +31,8 @@ both=(next.blood 's/QUIET_NS: u64 = 2_/QUIET_NS: u64 = 1_/' next.blood 's|1 \+ t
 variant "both" "${both[@]}"
 variant "a third idle" next.blood 's/idle \* 2 >= all/idle * 3 >= all/'
 variant "a quarter idle" next.blood 's/idle \* 2 >= all/idle * 4 >= all/'
-variant "nobody let in for 20 s, second for ci" sim/compare.blood 's/(OPEN_THEN: u64 = )3/\12/'
-variant "v0.2.0" sim/compare.blood 's/next\(tickets, at, open\)/next(tickets, at)/'
+variant "v0.3.0-rc.1" next.blood 's/places \} else \{ 2 \}/places } else { 1 }/' sim/compare.blood 's/running > 1/running > 0/'
+variant "v0.2.0" sim/compare.blood 's/next\(tickets, at, .*\) !=/next(tickets, at) !=/'
 { git -C "$repo" show v0.2.0:next.blood; echo; echo 'fn places(threads: u64) -> u64 { threads }'; sed -n '/^\/\/\/ How long the processor must/,$p' "$repo/next.blood"; } >"$dir/next.blood"
 variant "no turn at all" sim/compare.blood 's/c.kind != .Terminal \&\& next/false \&\& next/'
 
@@ -43,22 +43,11 @@ for half in 0 1; do
 done
 wait
 
-row() { # VARIANT NAME ARGUMENTS...
-    local dir=$top/$1 name=$2; shift 2
-    echo "$name|$(nice -n 19 "$dir/compare" $threads "$@")"
-}
 table() { # TITLE SPEED LOG-OR-SEED OUTSIDE
     printf '\n%s, %s threads busy outside at times\n' "$1" "$4"
     {
         echo "rule|slowdown|waited, s|9 of 10|worst|under 10 s: waited, s|9 of 10|worst|too full, s|small job, 9 of 10 (estimate)|worst|commands"
-        for ((v = 0; v <= last; v++)); do
-            [[ ${variants[v]} == nobody* ]] && { row $v "${variants[v]}" "${@:2}" nobody 20; continue; }
-            row $v "${variants[v]}" "${@:2}"
-            [[ ${variants[v]} == "as it is" || ${variants[v]} == both ]] || continue
-            for n in 10 20 30 60; do row $v "${variants[v]}, second if nobody let in for $n s" "${@:2}" nobody $n; done
-            for n in 10 20 30 60; do row $v "${variants[v]}, second if one waited $n s" "${@:2}" waited $n; done
-            row $v "${variants[v]}, always a second" "${@:2}" waited 0
-        done
+        for ((v = 0; v <= last; v++)); do echo "${variants[v]}|$(nice -n 19 "$top/$v/compare" $threads "${@:2}")"; done
         [[ $3 == */log && $2 == 1 && $4 == 0 ]] && awk '
             $4 == "waited" && $6 == "ran" { w = $5 + 0; r = $7 + 0; if (!r) r = 0.05; sum += (w + r) / r; all += a[++n] = w; if (r < 10) short += b[++m] = w }
             function up(v, k,  i, j, t) { while (++i < k) for (j = i; j && v[j] > v[j + 1]; j--) { t = v[j]; v[j] = v[j + 1]; v[j + 1] = t } }

@@ -9,16 +9,27 @@ priv fn begin() needs { std.sys.Fs, std.sys.Clock.TestControl } fails { std.sys.
     std.sys.Clock.Test.advance(std.time.seconds(5))
 }
 
-/// Processors with 16 threads that did nothing, or only work, since the start.
-priv layer Quiet: Processor needs { std.sys.Clock } { fn load() -> Load { Load { idle: std.sys.Clock.now(), all: std.sys.Clock.now(), threads: 16 } } }
-priv layer Full: Processor needs { std.sys.Clock } { fn load() -> Load { Load { all: std.sys.Clock.now(), threads: 16 } } }
+/// Takes a place with a ci command `x`.
+priv fn hold() -> Place needs { std.sys.Fs, std.sys.Clock, Processor } fails { std.sys.IoError } {
+    let x = enter(DIR, .Ci, "x", "")?
+    errdefer x.leave()
+    assert told(x)? == "go"
+    x
+}
+
+/// Processors with 32 threads, so five places, that did nothing, or only work, since the start.
+priv layer Quiet: Processor needs { std.sys.Clock } { fn load() -> Load { Load { idle: std.sys.Clock.now(), all: std.sys.Clock.now(), threads: 32 } } }
+priv layer Full: Processor needs { std.sys.Clock } { fn load() -> Load { Load { all: std.sys.Clock.now(), threads: 32 } } }
+
+/// Only counts its threads.
+priv layer Threads(n: u64): Processor { fn load() -> Load { Load { threads: n } } }
 
 /// Idle processors that take too long to say so.
 priv layer Late: Processor needs { std.sys.Clock, std.sys.Clock.TestControl } {
     fn load() -> Load {
         let now = std.sys.Clock.now()
         std.sys.Clock.Test.advance(std.time.millis(600))
-        Load { idle: now, all: now, threads: 16 }
+        Load { idle: now, all: now, threads: 32 }
     }
 }
 
@@ -30,17 +41,20 @@ priv fn told(p: Place) -> str needs { std.sys.Fs, std.sys.Clock, Processor } fai
 test "queue: a waiter hears what runs and goes when the place is free" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
         begin()?
+        let x = hold()?
+        defer x.leave()
+        std.sys.Clock.Test.advance(std.time.millis(1))
         let a = enter(DIR, .Other, "cargo test", "")?
         defer a.leave()
         {
             let b = enter(DIR, .Merge, "/usr/bin/pnpm check", "")?
             defer b.leave()
             assert told(b)? == "go"
-            assert told(a)? == "0 ahead of me, pnpm"
+            assert told(a)? == "0 ahead of me, x, pnpm"
             let c = enter(DIR, .Merge, "vitest", "")?
             defer c.leave()
-            assert told(a)? == "1 ahead of me, pnpm"
-            assert told(c)? == "0 ahead of me, pnpm"
+            assert told(a)? == "1 ahead of me, x, pnpm"
+            assert told(c)? == "0 ahead of me, x, pnpm"
         }
         assert told(a)? == "go"
     }
@@ -175,7 +189,6 @@ test "queue: log says who stopped waiting and who ended unseen, once" {
             std.sys.Clock.Test.advance(std.time.seconds(1))
             let waits = enter(DIR, .Other, "bun secret", "")?
             defer waits.leave()
-            assert told(waits)? == "0 ahead of me, tsc"
         }
         std.sys.Clock.Test.advance(std.time.millis(3500))
         assert status(DIR)? == ""
@@ -192,13 +205,15 @@ test "queue: a log that cannot be written lets nobody past" {
         begin()?
         std.sys.Fs.create_dir_mode(DIR, 448)?
         std.sys.Fs.make_dir_all("$DIR/log")?
+        let x = hold()?
+        defer x.leave()
         let a = enter(DIR, .Other, "a", "")?
         defer a.leave()
         assert told(a)? == "go"
         enter(DIR, .Other, "gone", "")?.leave()
         let b = enter(DIR, .Other, "b", "")?
         defer b.leave()
-        assert told(b)? == "0 ahead of me, a"
+        assert told(b)? == "0 ahead of me, x, a"
     }
 }
 
@@ -219,11 +234,13 @@ test "queue: a command that ends while the lock is busy keeps its ticket and hea
     }
 }
 
-/// `a` runs while `b` and a ci command `c` look four times a second. Another command starts and ends
+/// Two run while `b` and a ci command `c` look four times a second. Another command starts and ends
 /// right after look `short_one_at`. Returns at which look `b` and `c` went, 0 for never.
 priv fn looks_until_open(short_one_at: u64) -> (u64, u64)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, Processor } fails { std.sys.IoError } {
     begin()?
+    let x = hold()?
+    defer x.leave()
     let a = enter(DIR, .Other, "a", "")?
     defer a.leave()
     let _ = look(DIR, a)?
@@ -243,12 +260,30 @@ priv fn looks_until_open(short_one_at: u64) -> (u64, u64)
     went
 }
 
+test "queue: a second goes at once, only a ci command when there are but two places" {
+    let cases: Vec<(u64, str)> = [(8, "0 ahead of me, a"), (0, "0 ahead of me, a"), (16, "go")]
+    for (threads, word) in cases {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Threads(threads) } {
+            begin()?
+            let a = enter(DIR, .Other, "a", "")?
+            defer a.leave()
+            assert told(a)? == "go"
+            let b = enter(DIR, .Other, "b", "")?
+            defer b.leave()
+            assert told(b)? == word
+            let c = enter(DIR, .Ci, "c", "")?
+            defer c.leave()
+            assert told(c)? == (if threads < 16 { "go" } else { "0 ahead of me, a, b" })
+        }
+    }
+}
+
 test "queue: with room one more goes every two seconds, and a start in between counts" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } { assert looks_until_open(0)? == (9, 17) }
     provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } { assert looks_until_open(6)? == (15, 23) }
 }
 
-test "queue: without room nobody else goes" {
+test "queue: without room no third goes" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Full } { assert looks_until_open(0)? == (0, 0) }
 }
 
@@ -259,6 +294,8 @@ test "queue: numbers that come late open nothing" {
 test "queue: trouble with the shared look opens nothing and lets nobody past" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
         begin()?
+        let x = hold()?
+        defer x.leave()
         let a = enter(DIR, .Other, "a", "")?
         defer a.leave()
         assert told(a)? == "go"
@@ -266,7 +303,7 @@ test "queue: trouble with the shared look opens nothing and lets nobody past" {
         let b = enter(DIR, .Ci, "b", "")?
         defer b.leave()
         for _ in 0..20 {
-            assert told(b)? == "0 ahead of me, a"
+            assert told(b)? == "0 ahead of me, x, a"
             std.sys.Clock.Test.advance(std.time.millis(250))
         }
     }

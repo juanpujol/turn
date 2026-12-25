@@ -3,9 +3,6 @@
 /// it makes up a busy day from that seed. Work outside the queue wants `OUTSIDE` threads for some
 /// minutes, then none for about four times as long. Prints one line; `variants.sh` compares variants.
 ///
-/// `nobody SECONDS` or `waited SECONDS` at the end tries a rule that `turn` does not have: a second
-/// command may start without room when nobody was let in for so long, or when one has waited so long.
-///
 /// Time and processor are made up; `next` and `watch` are the real ones, used as in `queue.blood`.
 namespace turn
 
@@ -14,16 +11,8 @@ priv const TENTH: u64 = 100_000_000
 /// As in `wait_turn`.
 priv const LOOK: u64 = 250_000_000
 
-/// How many places `next` hears of when a rule under trial opens the second one. With two that one
-/// would be for ci, unless ci has the first.
-priv const OPEN_THEN: u64 = 3
-
 /// With work from outside a replay runs so many times, each time with other stretches.
 priv const REPLAYS: u64 = 10
-
-/// What the commands run on: its threads, those that work outside the queue wants, and the rule under trial.
-@derive(Copy)
-struct Computer { threads: u64, outside: u64 = 0, nobody_for: u64 = std.u64.MAX, waited_for: u64 = std.u64.MAX }
 
 /// One command: when it comes, how long it runs alone and how many thousandths of a thread it wants.
 @derive(Copy)
@@ -35,8 +24,8 @@ struct Waiter { id: u64, looks: u64 }
 pub fn compare.main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() != 4 && args.len() != 6 {
-            std.sys.Stdio.eprintln("compare THREADS SPEED LOG-OR-SEED OUTSIDE [nobody|waited SECONDS]")
+        if args.len() != 4 {
+            std.sys.Stdio.eprintln("compare THREADS SPEED LOG-OR-SEED OUTSIDE")
             return 2
         }
         let threads = std.num.parse_u64(args[0]) ?? 16
@@ -53,12 +42,7 @@ pub fn compare.main() -> u8 {
             commands = logged(text)
         }
         for c in mut commands { c.arrives = c.arrives / speed }
-        let c = Computer { threads, outside: std.num.parse_u64(args[3]) ?? 0 }
-        if args.len() == 6 {
-            let after = (std.num.parse_u64(args[5]) ?? 0) * SECOND
-            if args[4] == "nobody" { c.nobody_for = after } else { c.waited_for = after }
-        }
-        let line = score(commands, c)
+        let line = score(commands, threads, std.num.parse_u64(args[3]) ?? 0)
         std.sys.Stdio.write_out("$line\n") ?? ()
         0
     }
@@ -138,10 +122,10 @@ struct Score {
 }
 
 /// Replays them and returns the line for the scoreboard. Sums are for one replay.
-fn score(all: Vec<Command>, computer: Computer) -> str {
+fn score(all: Vec<Command>, threads: u64, outside: u64) -> str {
     let s = Score {}
-    let runs = if computer.outside > 0 { REPLAYS } else { 1 }
-    for seed in 0..runs { replay(all, computer, seed, mut s) }
+    let runs = if outside > 0 { REPLAYS } else { 1 }
+    for seed in 0..runs { replay(all, threads, outside, seed, mut s) }
     "${times(sum(s.slow) / std.num.max(1, s.slow.len()))}|${sum(s.waits) / 100 / runs}|${worst(s.waits)}|${sum(s.short) / 100 / runs}|${worst(s.short)}|${s.full / SECOND / runs}|${worst(s.small)}|${s.slow.len() / runs}"
 }
 
@@ -152,8 +136,7 @@ fn sum(values: Vec<(u64, u64)>) -> u64 {
 }
 
 /// Runs all of them once, in order of arrival.
-fn replay(all: Vec<Command>, computer: Computer, seed: u64, mut score: Score) {
-    let threads = computer.threads
+fn replay(all: Vec<Command>, threads: u64, outside: u64, seed: u64, mut score: Score) {
     let commands = all.clone()
     // The computer runs for a while already, or its first numbers would be zero.
     for c in mut commands { c.arrives += SECOND }
@@ -165,7 +148,6 @@ fn replay(all: Vec<Command>, computer: Computer, seed: u64, mut score: Score) {
     let waiters: Vec<Waiter> = []
     let room: Option<Watch> = .None
     let come: u64 = 0
-    let let_in: u64 = 0
     // The work from outside changes now, and is there or not.
     let tape = std.tape.fresh(seed)
     let turns: u64 = 0
@@ -183,7 +165,7 @@ fn replay(all: Vec<Command>, computer: Computer, seed: u64, mut score: Score) {
             busy = if turns == 0 { tape.pick(5) == 0 } else { !busy }
             turns += (if busy { 60 + tape.pick(360) } else { 240 + tape.pick(1440) }) * SECOND
             cores.end(OUTSIDE)
-            if busy { cores.start(OUTSIDE, computer.outside * THREAD, 1000 * SECOND) }
+            if busy { cores.start(OUTSIDE, outside * THREAD, 1000 * SECOND) }
         }
         for w in cores.works {
             if w.left > 0 { continue }
@@ -203,26 +185,24 @@ fn replay(all: Vec<Command>, computer: Computer, seed: u64, mut score: Score) {
         for w in mut waiters {
             if w.looks > at { continue }
             let c = commands[w.id]
-            // As in `look` and `shared_look`.
-            let open: u64 = 1
-            if tickets.any({ t => t.running && t.kind != .Terminal }) {
+            // As in `look` and `has_room`.
+            let running = tickets.count({ t => t.running && t.kind != .Terminal })
+            let has_room = false
+            if running > 1 {
                 let load = Load { idle: cores.idle / 10_000_000, all: at * threads / 10_000_000, threads }
-                if room is .Some(last) && !last.due(at) { open = last.open_at(at) } else {
+                if room is .Some(last) && !last.due(at) { has_room = last.room_at(at) } else {
                     let new = watch(room, at, load)
-                    open = new.open
+                    has_room = new.room
                     room = .Some(new)
                 }
             }
-            let late = at - let_in >= computer.nobody_for || tickets.any({ t => !t.running && t.age(at) >= computer.waited_for })
-            if late && tickets.count({ t => t.running && t.kind != .Terminal }) < 2 { open = std.num.max(open, OPEN_THEN) }
-            if c.kind != .Terminal && next(tickets, at, open) != .Some(c.arrives) {
+            if c.kind != .Terminal && next(tickets, at, places(threads), has_room) != .Some(c.arrives) {
                 w.looks = at + LOOK
                 continue
             }
             room = .None
             for t in mut tickets { if t.arrived == c.arrives { t.running = true } }
             started.push(w.id)
-            let_in = at
             let waited: (u64, u64) = ((at - c.arrives) / (SECOND / 100), 1)
             score.waits.push(waited)
             if c.alone < 10 * SECOND { score.short.push(waited) }

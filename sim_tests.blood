@@ -13,7 +13,7 @@ const S: u64 = 1_000_000_000
 
 /// Calls take a moment, so what a command does and what the others see of it is this far apart at most.
 const SLACK: u64 = 20 * MS
-/// The first place is taken within this time when it is free and nobody holds up the queue.
+/// The first and the second place are taken within this time when they are free and nobody holds up the queue.
 const SOON: u64 = S
 /// One more place is taken within this time when there is room and nothing goes wrong: two quiet
 /// seconds, which may begin up to two seconds late, and some looks.
@@ -92,7 +92,7 @@ priv struct Planet {
     blind: bool = false
     /// Something of that, or a jump of the clocks, can be going on.
     rough: bool = true
-    /// Since when a waiter could have had the first place.
+    /// Since when a waiter could have had the first or the second place.
     free: u64 = 0
     /// Since when a waiter could have had one more place.
     roomy: u64 = 0
@@ -132,9 +132,8 @@ priv fn Planet.breaks(mut p: Planet, what: str) {
 
 /// Passes the time to `now`, in which nothing changes.
 priv fn Planet.forward(mut p: Planet, now: u64) {
-    let asks = p.jobs.any({ j => j.stage == .Asking && !j.dead })
-    let holds = p.jobs.any({ j => j.paused || (j.stage == .Running && j.placed && !j.dead && j.kind != .Terminal) })
-    if !asks || holds { p.free = now }
+    // Who hears nothing of the processor takes it for a small one with two places.
+    if !p.fits(if p.blind { 2 } else { p.places() }) || p.running().0 > 1 { p.free = now }
     if now - p.free > SOON { p.breaks("a free place, and nobody of those who wait takes it") }
     if now > LAST { p.breaks("it never ends") }
     if !p.has_room() { p.roomy = now }
@@ -146,13 +145,16 @@ priv fn Planet.forward(mut p: Planet, now: u64) {
     }
 }
 
-/// Places are left for one who waits, and it is sure that nothing keeps it from taking one.
+/// One waits who may have one of so many places, and nobody holds it up.
+priv fn Planet.fits(p: Planet, places: u64) -> bool {
+    let (all, not_ci) = p.running()
+    all < places && !p.jobs.any({ j => j.paused }) && p.jobs.any({ j => j.stage == .Asking && !j.dead && (j.kind == .Ci || not_ci + 1 < places) })
+}
+
+/// Places are left for one who waits, and the processor surely has room.
 priv fn Planet.has_room(p: Planet) -> bool {
     // Not when it is so close to half that the system's hundredths of a second decide.
-    if p.rough || p.cores.wanted() * 2 + 16 > p.cores.have() || p.jobs.any({ j => j.paused }) { return false }
-    let (all, not_ci) = p.running()
-    let places = p.places()
-    all < places && p.jobs.any({ j => j.stage == .Asking && !j.dead && (j.kind == .Ci || not_ci + 1 < places) })
+    !p.rough && p.cores.wanted() * 2 + 16 <= p.cores.have() && p.fits(p.places())
 }
 
 /// How many commands have a place, and how many of them are not ci.
@@ -242,7 +244,7 @@ priv fn Planet.begin(mut p: Planet, me: u64, placed: bool) -> bool {
         let blurry = if p.jobs[me].let_go is .Some(_) { p.jobs[me].blurry } else { p.blurry() }
         // One paused while it looked may have seen the numbers before the pause.
         let held = std.num.min(p.jobs[me].held ?? from, from)
-        if before > 0 && !blurry && !p.quiet(me, held) && !p.quiet(me, from) { p.breaks("$me starts beside $before without two quiet seconds") }
+        if before > 1 && !blurry && !p.quiet(me, held) && !p.quiet(me, from) { p.breaks("$me starts beside $before without two quiet seconds") }
     }
     if placed && p.jobs[me].let_go is .None { p.starts.push((me, now)) }
     p.cores.start(me, p.jobs[me].want, p.jobs[me].alone)

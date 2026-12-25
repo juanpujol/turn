@@ -6,63 +6,67 @@ priv fn runs(arrived: u64, kind: Kind) -> Ticket { Ticket { arrived, kind, runni
 
 test "next: merge, then check, then the rest first come first served" {
     let line: Vec<Ticket> = [waits(1, .Ci), waits(2, .Other), waits(3, .Check), waits(4, .Merge)]
-    assert next(line, 9, 1) == .Some(4)
+    assert next(line, 9, 2, false) == .Some(4)
     line.truncate(3)
-    assert next(line, 9, 1) == .Some(3)
+    assert next(line, 9, 2, false) == .Some(3)
     line.truncate(2)
-    assert next(line, 9, 1) == .Some(1)
-    assert next([waits(2, .Ci), waits(1, .Other)], 9, 1) == .Some(1)
-    assert next([], 9, 3) == .None
+    assert next(line, 9, 2, false) == .Some(1)
+    assert next([waits(2, .Ci), waits(1, .Other)], 9, 2, false) == .Some(1)
+    assert next([], 9, 3, true) == .None
 }
 
-test "next: with one open place only one runs, ci or not" {
-    assert next([runs(1, .Other), waits(2, .Merge)], 9, 1) == .None
-    assert next([runs(1, .Other), waits(2, .Ci)], 9, 1) == .None
-    assert next([runs(1, .Other), waits(2, .Merge)], 9, 3) == .Some(2)
+test "next: two always run, more only with room" {
+    assert next([runs(1, .Other), waits(2, .Merge)], 9, 3, false) == .Some(2)
+    let line: Vec<Ticket> = [runs(1, .Other), runs(2, .Ci), waits(3, .Merge)]
+    assert next(line, 9, 3, false) == .None
+    assert next(line, 9, 3, true) == .Some(3)
 }
 
-test "next: of three places one is for ci only" {
-    assert next([runs(1, .Other), runs(2, .Other), waits(3, .Merge)], 9, 3) == .None
-    assert next([runs(1, .Other), runs(2, .Other), waits(3, .Merge), waits(4, .Ci)], 9, 3) == .Some(4)
-    assert next([runs(1, .Ci), runs(2, .Other), waits(3, .Other)], 9, 3) == .Some(3)
-    assert next([runs(1, .Ci), runs(2, .Ci), waits(3, .Ci)], 9, 3) == .Some(3)
-    assert next([runs(1, .Ci), runs(2, .Ci), runs(3, .Ci), waits(4, .Merge)], 9, 3) == .None
+test "next: the last place is for ci only, also when it is the second" {
+    assert next([runs(1, .Other), runs(2, .Other), waits(3, .Merge)], 9, 3, true) == .None
+    assert next([runs(1, .Other), runs(2, .Other), waits(3, .Merge), waits(4, .Ci)], 9, 3, true) == .Some(4)
+    assert next([runs(1, .Ci), runs(2, .Other), waits(3, .Other)], 9, 3, true) == .Some(3)
+    assert next([runs(1, .Ci), runs(2, .Ci), waits(3, .Ci)], 9, 3, true) == .Some(3)
+    assert next([runs(1, .Ci), runs(2, .Ci), runs(3, .Ci), waits(4, .Merge)], 9, 3, true) == .None
+    assert next([runs(1, .Other), waits(2, .Merge)], 9, 2, true) == .None
+    assert next([runs(1, .Other), waits(2, .Merge), waits(3, .Ci)], 9, 2, false) == .Some(3)
+    assert next([runs(1, .Ci), waits(2, .Merge)], 9, 2, false) == .Some(2)
 }
 
 test "next: a terminal command takes no place" {
-    assert next([runs(1, .Terminal), runs(2, .Terminal), waits(3, .Other)], 9, 1) == .Some(3)
+    assert next([runs(1, .Terminal), runs(2, .Terminal), waits(3, .Other)], 9, 2, false) == .Some(3)
 }
 
 test "next: after ten minutes a waiter goes ahead of all ranks, oldest first" {
     let line: Vec<Ticket> = [waits(2, .Ci), waits(1, .Other), waits(3, .Merge)]
-    assert next(line, 600_000_000_000, 1) == .Some(3)
-    assert next(line, 600_000_000_001, 1) == .Some(1)
-    assert next(line, 600_000_000_002, 1) == .Some(1)
-    assert next([waits(PATIENCE_NS, .Merge)], 0, 1) == .Some(PATIENCE_NS)
+    assert next(line, 600_000_000_000, 2, false) == .Some(3)
+    assert next(line, 600_000_000_001, 2, false) == .Some(1)
+    assert next(line, 600_000_000_002, 2, false) == .Some(1)
+    assert next([waits(PATIENCE_NS, .Merge)], 0, 2, false) == .Some(PATIENCE_NS)
 }
 
-test "watch: places open when half of the processor was idle since the last look, two to four seconds ago" {
+test "watch: there is room when half of the processor was idle since the last look, two to four seconds ago" {
     let s: u64 = 1_000_000_000
     let first = watch(.None, 10 * s, Load { idle: 500, all: 1000, threads: 16 })
-    assert first.open == 1 && !first.due(11 * s) && first.due(12 * s)
-    assert watch(.Some(first), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).open == 3
-    assert watch(.Some(first), 12 * s, Load { idle: 599, all: 1200, threads: 16 }).open == 1
-    assert watch(.Some(first), 14 * s, Load { idle: 900, all: 1400, threads: 16 }).open == 1
+    assert !first.room && !first.due(11 * s) && first.due(12 * s)
+    assert watch(.Some(first), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).room
+    assert !watch(.Some(first), 12 * s, Load { idle: 599, all: 1200, threads: 16 }).room
+    assert !watch(.Some(first), 14 * s, Load { idle: 900, all: 1400, threads: 16 }).room
     // The system told nothing, once or twice, or started anew.
-    assert watch(.Some(first), 12 * s, Load {}).open == 1
-    assert watch(.Some(watch(.None, 10 * s, Load {})), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).open == 1
-    assert first.due(9 * s) && watch(.Some(first), 9 * s, Load { idle: 1000, all: 1200, threads: 16 }).open == 1
+    assert !watch(.Some(first), 12 * s, Load {}).room
+    assert !watch(.Some(watch(.None, 10 * s, Load {})), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).room
+    assert first.due(9 * s) && !watch(.Some(first), 9 * s, Load { idle: 1000, all: 1200, threads: 16 }).room
     // An answer counts for half a second.
-    let open = Watch { at: 10 * s, idle: 1, all: 1, open: 3 }
-    assert open.open_at(10 * s + FRESH_NS) == 3 && open.open_at(10 * s + FRESH_NS + 1) == 1 && open.open_at(9 * s) == 1
+    let w = Watch { at: 10 * s, idle: 1, all: 1, room: true }
+    assert w.room_at(10 * s + FRESH_NS) && !w.room_at(10 * s + FRESH_NS + 1) && !w.room_at(9 * s)
 }
 
-test "next: never more than the open places, for many sizes" {
-    for open in 1..20 {
+test "next: never more than the places, for many sizes" {
+    for places in 2..20 {
         let line: Vec<Ticket> = [waits(99, .Ci), waits(98, .Merge)]
-        for n in 0..open { line.push(runs(n, .Ci)) }
-        assert next(line, 100, open) == .None
-        assert next(line, 100, open + 1) == .Some(98)
+        for n in 0..places { line.push(runs(n, .Ci)) }
+        assert next(line, 100, places, true) == .None
+        assert next(line, 100, places + 1, true) == .Some(98)
     }
 }
 
@@ -124,7 +128,7 @@ priv fn line_of(s: State) -> Vec<Ticket> {
 /// Which waiter the real rule lets start.
 priv fn chosen(m: Queue, s: State) -> Option<u8> {
     let line = line_of(s)
-    let .Some(id) = next(line, MODEL_NOW, if s.room { m.places } else { 1 }) else { return .None }
+    let .Some(id) = next(line, MODEL_NOW, m.places, s.room) else { return .None }
     for i in 0..s.waiting.len() {
         if line[i].arrived == id { return .Some(s.waiting[i].who) }
     }
@@ -197,10 +201,10 @@ impl verify.Model<State, Act> for Queue {
         let starts = chosen(m, s) is .Some(_)
         if n > m.places { broken.push(verify.FailureId.invariant("state", .Custom("more running than places"))) }
         if not_ci(s) >= m.places { broken.push(verify.FailureId.invariant("state", .Custom("no place left for ci"))) }
-        if n > 0 && !s.room && starts { broken.push(verify.FailureId.invariant("state", .Custom("one more may start without room"))) }
-        if (n == 0 || (s.room && n < m.places)) && !starts {
+        if n > 1 && !s.room && starts { broken.push(verify.FailureId.invariant("state", .Custom("a third may start without room"))) }
+        if (n < 2 || (s.room && n < m.places)) && !starts {
             for j in s.waiting {
-                if n == 0 || j.kind == .Ci || not_ci(s) + 1 < m.places {
+                if j.kind == .Ci || not_ci(s) + 1 < m.places {
                     broken.push(verify.FailureId.invariant("state", .Custom("a free place and nobody may start")))
                     return
                 }
