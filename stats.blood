@@ -17,6 +17,8 @@ pub fn stats(log: str) -> str {
     for line in log.lines() {
         // WHEN KIND PROGRAM waited 1.0s ran 2.0s exit 0 cpu 3.0s
         let w = line.split(" ")
+        // The start of the log window can cut through the arrival time.
+        if w[0].len() != 20 { continue }
         if w.len() == 7 && w[5] == "within" { unseen += 1 }
         if w.len() < 11 || w[3] != "waited" || w[5] != "ran" || w[7] != "exit" || w[9] != "cpu" { continue }
         let .Some(wait) = parse_tenths(w[4]) else { continue }
