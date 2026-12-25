@@ -2,6 +2,8 @@
 
 Wait your turn: one queue for the heavy commands on a computer.
 
+![Eight jobs at once all miss a time limit. Through turn they run one after the other and none does.](film/turn.gif)
+
 `turn <command>` waits until there is room, runs the command untouched, and frees its place. `turn status` shows what runs and what waits.
 
 ## Why
@@ -17,7 +19,7 @@ Eight equal jobs, each using every core of a 10-core laptop:
 | Average time until a job is done | 10.8 s | 7.0 s |
 | Whole batch | 10.8 s | 12.6 s |
 
-So `turn` does not make the whole batch faster: a waiting command looks for a free place four times a second. It makes each job run at full speed and keeps time limits meaningful. When nothing waits, it adds about 2 ms to a command.
+So `turn` does not make the whole batch faster: a waiting command looks for a free place four times a second. It makes each job run at full speed and keeps time limits meaningful. When nothing waits, it adds about 2 ms to a command. `film/measure.sh` measures the table.
 
 ## Use
 
@@ -76,8 +78,12 @@ blood build turn.main -o ./turn
 - With a file size limit (`ulimit -f`) that a ticket or `log` would pass, the system stops `turn`: before its command starts, or after it and then the exit code is lost.
 - `log` is never shortened. The system empties its folder at times, on Linux at logout or restart.
 
+## Film
+
+The film above is a Blood program too: `film/film.blood` draws every frame. `film/render.sh` makes `turn.gif` and [`turn.mp4`](film/turn.mp4) with FFmpeg.
+
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE). The letters in the film come from JetBrains Mono, under the [SIL Open Font License](film/OFL.txt).
 
 Written in [Blood](https://github.com/anomalyco/blood). See [PLAN.md](PLAN.md) for the design.

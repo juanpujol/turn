@@ -1,0 +1,330 @@
+/// The film in the README. Every frame is a drawing computed from its time, so nothing is stored.
+///
+/// `film FROM TO` writes those frames to stdout as raw RGBA, 1280 x 720; `film` alone writes all.
+/// The numbers in the charts come from measure.sh, on a laptop with 10 processor threads.
+namespace film
+
+const FPS: u64 = 50
+const SECONDS: f32 = 31.0
+
+const PAPER: str = "#f4efe4"
+const INK: str = "#1c1a17"
+const SOFT: str = "#857d6e"
+const LINE: str = "#d9d1bf"
+const RED: str = "#e0452a"
+const GREEN: str = "#1f8a5a"
+const GOLD: str = "#f0b43c"
+const WHITE: str = "#fffdf8"
+
+/// Measured seconds: a job among eight at once, a job through `turn`, and one job's step in the queue.
+const CROWDED: f32 = 10.8
+const ALONE: f32 = 1.4
+const STEP: f32 = 1.6
+/// The charts: where second 0 is, and how wide a second.
+const ZERO: f32 = 200.0
+const SECOND: f32 = 74.0
+
+struct Box { x: f32, y: f32, w: f32, h: f32 }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let all = (SECONDS * FPS.to_f32()).to_u64()
+        let from = if args.len() == 2 { std.num.parse_u64(args[0]) ?? 0 } else { 0 }
+        let to = if args.len() == 2 { std.num.parse_u64(args[1]) ?? all } else { all }
+        try {
+            for f in from..to {
+                let frame = svg.render(draw(f.to_f32() / FPS.to_f32()).view_of(), 1280, 720)?
+                std.sys.Stdio.write_out(frame.pixels)?
+            }
+            0
+        } catch { _ => 1 }
+    }
+}
+
+// ---- Movement ----
+
+/// How far a move that starts at `at` and takes `long` seconds has come, from 0 to 1.
+priv fn go(t: f32, at: f32, long: f32) -> f32 { motion.ease_at(motion.Ease.whip(), (t - at) / long) }
+
+/// The same for something that arrives.
+priv fn come(t: f32, at: f32) -> f32 { motion.ease_at(motion.Ease.snap(), (t - at) / 0.7) }
+
+/// 1 between `from` and `to`, with soft edges.
+priv fn during(t: f32, from: f32, to: f32) -> f32 {
+    ((t - from) / 0.3).clamp(0.0, 1.0) * ((to - t) / 0.3).clamp(0.0, 1.0)
+}
+
+priv fn mix(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
+
+priv fn blend(a: Box, b: Box, k: f32) -> Box {
+    Box { x: mix(a.x, b.x, k), y: mix(a.y, b.y, k), w: mix(a.w, b.w, k), h: mix(a.h, b.h, k) }
+}
+
+// ---- Drawing ----
+
+priv fn rect(mut out: std.bytes.Bytes, b: Box, round: f32, fill: str, alpha: f32) {
+    if alpha <= 0.0 || b.w <= 0.0 || b.h <= 0.0 { return }
+    out.push_str("<rect x='${b.x}' y='${b.y}' width='${b.w}' height='${b.h}' rx='$round' fill='$fill' fill-opacity='$alpha'/>")
+}
+
+priv fn frame(mut out: std.bytes.Bytes, b: Box, round: f32, color: str, wide: f32, alpha: f32) {
+    if alpha <= 0.0 { return }
+    out.push_str("<rect x='${b.x}' y='${b.y}' width='${b.w}' height='${b.h}' rx='$round' fill='none' stroke='$color' stroke-width='$wide' stroke-opacity='$alpha'/>")
+}
+
+/// A paper ticket: a box with a bite of `bite` in both short sides.
+priv fn ticket(mut out: std.bytes.Bytes, b: Box, bite: f32, fill: str, alpha: f32) {
+    if bite < 0.5 || b.w < 24.0 {
+        rect(mut out, b, 5.0, fill, alpha)
+        return
+    }
+    let r = b.x + b.w
+    let low = b.y + b.h
+    let mid = b.y + b.h / 2.0
+    out.push_str("<path fill='$fill' fill-opacity='$alpha' d='M${b.x} ${b.y}H${r}V${mid - bite}A$bite $bite 0 0 0 $r ${mid + bite}V${low}H${b.x}V${mid + bite}A$bite $bite 0 0 0 ${b.x} ${mid - bite}Z'/>")
+}
+
+/// Writes `words` with its baseline at `y`. `side` is 0 for left of `x`, 0.5 for the middle, 1 for right.
+priv fn write(mut out: std.bytes.Bytes, words: str, x: f32, y: f32, size: f32, color: str, bold: bool, side: f32, alpha: f32) {
+    if alpha <= 0.0 { return }
+    let step = size * 0.6
+    let n: u64 = 0
+    for _ in words.chars() { n += 1 }
+    let at = x - step * n.to_f32() * side
+    let k = size / 100.0
+    for c in words.chars() {
+        let d = glyph(c, bold)
+        if d != "" { out.push_str("<path transform='matrix($k 0 0 $k $at $y)' fill='$color' fill-opacity='$alpha' d='$d'/>") }
+        at += step
+    }
+}
+
+/// A line of text that rises into place at `from` and leaves at `to`.
+priv fn say(mut out: std.bytes.Bytes, t: f32, from: f32, to: f32, words: str, x: f32, y: f32, size: f32, color: str, side: f32) {
+    let up = (1.0 - come(t, from)) * 26.0 - motion.ease_at(motion.Ease.exit(), (t - to + 0.3) / 0.3) * 18.0
+    write(mut out, words, x, y + up, size, color, true, side, during(t, from, to))
+}
+
+/// `value` with one decimal.
+priv fn tenths(value: f32) -> str {
+    let n = (value * 10.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10}"
+}
+
+/// `value` with a comma between the thousands.
+priv fn thousands(value: u64) -> str {
+    if value < 1000 { return "$value" }
+    let rest = "${1000 + value % 1000}"
+    "${value / 1000},${rest[1..]}"
+}
+
+// ---- The eight jobs ----
+
+const CROWD: f32 = 0.9
+const CHART: f32 = 4.6
+const GROW: f32 = 5.4
+const QUEUE: f32 = 10.6
+const SERVE: f32 = 12.9
+const EACH: f32 = 0.46
+const CHART2: f32 = 17.0
+const GROW2: f32 = 17.9
+const NUMBERS: f32 = 23.9
+const END: f32 = 28.0
+
+priv fn row(i: f32) -> f32 { 196.0 + i * 49.0 }
+
+/// Seconds that have passed in the first and in the second chart.
+priv fn clock1(t: f32) -> f32 { ((t - GROW) / 3.4).clamp(0.0, 1.0) * CROWDED }
+priv fn clock2(t: f32) -> f32 { ((t - GROW2) / 3.4).clamp(0.0, 1.0) * (STEP * 7.0 + ALONE) }
+
+/// Where job `i` waits in line when `gone` jobs have left it.
+priv fn in_line(i: f32, gone: f32) -> Box { Box { x: 566.0 - (i - gone) * 74.0, y: 354.0, w: 66.0, h: 60.0 } }
+
+priv fn job(mut out: std.bytes.Bytes, i: f32, t: f32) {
+    let heat = go(t, 1.9, 1.4)
+    let shake = heat * 7.0 * (1.0 - go(t, CHART, 0.6))
+    let col = i % 4.0
+    let line = if i >= 4.0 { 1.0 } else { 0.0 }
+    let crowd = Box {
+        x: 378.0 + col * 132.0 + (t * 47.0 + i * 2.1).sin() * shake,
+        y: 300.0 + line * 112.0 + (t * 53.0 + i * 1.3).sin() * shake,
+        w: 128.0, h: 88.0,
+    }
+    let away = Box { x: 1400.0 + i * 60.0, y: crowd.y - 120.0 + i * 30.0, w: 128.0, h: 88.0 }
+    let now1 = clock1(t)
+    let bar1 = Box { x: ZERO, y: row(i), w: 10.0 + now1 * SECOND, h: 34.0 }
+    let served = SERVE + i * EACH
+    let gone = ((t - SERVE) / EACH + 1.0).clamp(0.0, 8.0)
+    let whole = gone.floor()
+    let slid = whole - 1.0 + go(t, SERVE + (whole - 1.0) * EACH, 0.3)
+    let wait = in_line(i, if slid < 0.0 { 0.0 } else { slid })
+    let place = Box { x: 724.0, y: 340.0, w: 128.0, h: 88.0 }
+    let done = Box { x: 1040.0 + (i % 4.0) * 44.0, y: 330.0 + line * 62.0, w: 36.0, h: 44.0 }
+    let start = i * STEP
+    let ran = (clock2(t) - start).clamp(0.0, ALONE)
+    let bar2 = Box { x: ZERO + start.min(clock2(t)) * SECOND, y: row(i), w: 10.0 + ran * SECOND, h: 34.0 }
+
+    let b = blend(away, crowd, motion.ease_at(motion.Ease.snap(), (t - CROWD - i * 0.09) / 0.9))
+    b = blend(b, bar1, go(t, CHART + i * 0.03, 0.7))
+    b = blend(b, wait, go(t, QUEUE + i * 0.04, 0.8))
+    b = blend(b, place, go(t, served, 0.26))
+    b = blend(b, done, go(t, served + EACH - 0.04, 0.3))
+    b = blend(b, bar2, go(t, CHART2 + i * 0.03, 0.7))
+    let leave = go(t, NUMBERS - 0.5 + i * 0.02, 0.5)
+    b.x -= leave * 1300.0
+
+    let late = now1 > 5.0 && t < QUEUE + 0.3
+    let green = t > served + EACH - 0.1
+    let idle = t > GROW2 && clock2(t) < start
+    let color = if late { RED } else if green && !idle { GREEN } else { GOLD }
+    let bite = 9.0 * (1.0 - go(t, CHART, 0.5) + go(t, QUEUE, 0.7)).clamp(0.0, 1.0) * (1.0 - go(t, served + EACH - 0.1, 0.2))
+    // The thin line before a bar of the second chart: the job is waiting.
+    let waited = (clock2(t).min(start)) * SECOND
+    rect(mut out, Box { x: ZERO, y: row(i) + 15.0, w: waited - 6.0, h: 3.0 }, 1.5, SOFT, 0.55 * during(t, GROW2, NUMBERS - 0.4))
+    ticket(mut out, b, bite, color, 1.0)
+    // Its number stays in the ticket, and stands before the bars.
+    let chart = during(t, CHART + 0.7, QUEUE) + during(t, CHART2 + 0.7, NUMBERS - 0.3)
+    let name = "${i.to_u64() + 1}"
+    let big = (b.h * 0.5).min(40.0)
+    if b.w > 30.0 { write(mut out, name, b.x + b.w / 2.0, b.y + b.h / 2.0 + big * 0.36, big, if color == GOLD { INK } else { WHITE }, true, 0.5, 1.0 - chart.min(1.0)) }
+    write(mut out, "job $name", ZERO - 22.0, row(i) + 25.0, 23.0, SOFT, false, 1.0, chart)
+}
+
+/// The seconds under a chart.
+priv fn axis(mut out: std.bytes.Bytes, alpha: f32) {
+    write(mut out, "measured on a 10-core laptop", 1080.0, 154.0, 20.0, SOFT, false, 1.0, alpha)
+    for s in 0..7 {
+        let x = ZERO + s.to_f32() * 2.0 * SECOND
+        rect(mut out, Box { x: x - 1.0, y: 184.0, w: 2.0, h: 404.0 }, 0.0, LINE, alpha)
+        write(mut out, "${s * 2} s", x, 620.0, 22.0, SOFT, false, 0.5, alpha)
+    }
+}
+
+// ---- The scenes ----
+
+priv fn draw(t: f32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(262144)
+    out.push_str("<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='720' viewBox='0 0 1280 720'>")
+    rect(mut out, Box { x: 0.0, y: 0.0, w: 1280.0, h: 720.0 }, 0.0, PAPER, 1.0)
+    crowd(mut out, t)
+    chart_one(mut out, t)
+    queue(mut out, t)
+    chart_two(mut out, t)
+    for i in 0..8 { job(mut out, i.to_f32(), t) }
+    over(mut out, t)
+    numbers(mut out, t)
+    end(mut out, t)
+    out.push_str("</svg>")
+    out
+}
+
+/// Eight jobs in one processor.
+priv fn crowd(mut out: std.bytes.Bytes, t: f32) {
+    say(mut out, t, 0.2, CHART, "Eight heavy jobs. One computer.", 640.0, 130.0, 48.0, INK, 0.5)
+    let here = come(t, 0.5) * (1.0 - go(t, CHART - 0.1, 0.5))
+    let heat = go(t, 1.9, 1.4)
+    let chip = Box { x: 340.0, y: 262.0, w: 600.0, h: 274.0 }
+    for k in 0..9 {
+        let x = 384.0 + k.to_f32() * 62.0
+        rect(mut out, Box { x, y: 238.0, w: 16.0, h: 24.0 }, 3.0, INK, here)
+        rect(mut out, Box { x, y: 536.0, w: 16.0, h: 24.0 }, 3.0, INK, here)
+    }
+    rect(mut out, chip, 22.0, INK, here)
+    frame(mut out, Box { x: 346.0, y: 268.0, w: 588.0, h: 262.0 }, 17.0, RED, 7.0, here * heat * (0.7 + 0.3 * (t * 14.0).sin()))
+    say(mut out, t, 2.2, CHART, "All at once, every job gets slower.", 640.0, 640.0, 34.0, RED, 0.5)
+}
+
+priv fn chart_one(mut out: std.bytes.Bytes, t: f32) {
+    let to = QUEUE + 0.1
+    axis(mut out, during(t, CHART + 0.5, to))
+    say(mut out, t, CHART + 0.3, to, "All at once", ZERO, 120.0, 44.0, INK, 0.0)
+    say(mut out, t, CHART + 0.5, to, "${tenths(clock1(t))} s per job", 1080.0, 120.0, 44.0, if clock1(t) > 5.0 { RED } else { INK }, 1.0)
+}
+
+/// What lies over the bars.
+priv fn over(mut out: std.bytes.Bytes, t: f32) {
+    let to = QUEUE + 0.1
+    let x = ZERO + 5.0 * SECOND
+    let drop = come(t, CHART + 0.8)
+    rect(mut out, Box { x: x - 2.0, y: 176.0, w: 4.0, h: 412.0 * drop }, 2.0, INK, during(t, CHART + 0.8, to))
+    write(mut out, "time limit", x, 166.0, 23.0, INK, true, 0.5, during(t, CHART + 0.9, to))
+    say(mut out, t, 9.0, to, "8 of 8 miss the time limit", 640.0, 678.0, 36.0, RED, 0.5)
+}
+
+/// The line, the two places and what is done.
+priv fn queue(mut out: std.bytes.Bytes, t: f32) {
+    let to = CHART2 + 0.1
+    let typed = "turn npm test"
+    let shown = ((t - 11.2) / 0.06).clamp(0.0, 13.0).to_u64()
+    let here = during(t, 11.0, to)
+    let bar = Box { x: 380.0, y: 78.0, w: 520.0, h: 84.0 }
+    rect(mut out, bar, 14.0, INK, here)
+    write(mut out, "$$", 412.0, 134.0, 42.0, GOLD, true, 0.0, here)
+    write(mut out, typed[..shown], 462.0, 134.0, 42.0, WHITE, true, 0.0, here)
+    if (t * 2.4).sin() > 0.0 { rect(mut out, Box { x: 464.0 + shown.to_f32() * 25.2, y: 98.0, w: 4.0, h: 44.0 }, 0.0, GOLD, here) }
+    say(mut out, t, 12.1, to, "One runs. The others wait their turn.", 640.0, 236.0, 34.0, INK, 0.5)
+
+    let gate = during(t, 11.5, to)
+    frame(mut out, Box { x: 710.0, y: 326.0, w: 156.0, h: 116.0 }, 16.0, INK, 5.0, gate)
+    frame(mut out, Box { x: 710.0, y: 482.0, w: 156.0, h: 116.0 }, 16.0, INK, 5.0, gate)
+    write(mut out, "place 1", 788.0, 312.0, 22.0, SOFT, false, 0.5, gate)
+    write(mut out, "place 2, kept for CI", 788.0, 632.0, 22.0, SOFT, false, 0.5, gate)
+    write(mut out, "waiting", 632.0, 312.0, 22.0, SOFT, false, 1.0, gate)
+    write(mut out, "done", 1122.0, 312.0, 22.0, SOFT, false, 0.5, gate)
+
+    let b = Box { x: 724.0, y: 496.0, w: 128.0, h: 88.0 }
+    let ci = blend(Box { x: 90.0, y: 760.0, ..b }, b, motion.ease_at(motion.Ease.snap(), (t - 14.2) / 0.8))
+    ci = blend(ci, Box { x: 1100.0, y: 518.0, w: 44.0, h: 44.0 }, go(t, 15.7, 0.4))
+    let finished = t > 15.8
+    ticket(mut out, ci, if finished { 0.0 } else { 9.0 }, if finished { GREEN } else { INK }, during(t, 14.1, to))
+    write(mut out, "CI", ci.x + ci.w / 2.0, ci.y + ci.h / 2.0 + ci.h * 0.17, ci.h * 0.45, WHITE, true, 0.5, during(t, 14.1, to))
+}
+
+priv fn chart_two(mut out: std.bytes.Bytes, t: f32) {
+    let to = NUMBERS - 0.2
+    axis(mut out, during(t, CHART2 + 0.5, to))
+    say(mut out, t, CHART2 + 0.3, to, "With turn", ZERO, 120.0, 44.0, INK, 0.0)
+    say(mut out, t, CHART2 + 0.5, to, "${tenths(clock2(t).min(ALONE))} s per job", 1080.0, 120.0, 44.0, GREEN, 1.0)
+    // How long the first job could have run.
+    let limit = during(t, GROW2 + 0.6, to)
+    frame(mut out, Box { x: ZERO, y: row(0.0), w: 5.0 * SECOND, h: 34.0 }, 5.0, INK, 3.0, limit)
+    write(mut out, "time limit", ZERO + 5.0 * SECOND + 14.0, row(0.0) + 25.0, 23.0, INK, true, 0.0, limit)
+    say(mut out, t, 21.0, to, "0 of 8 miss it", ZERO, 678.0, 36.0, GREEN, 0.0)
+    say(mut out, t, 21.4, to, "average result", 600.0, 654.0, 22.0, SOFT, 0.0)
+    say(mut out, t, 21.4, to, "10.8 → 7.0 s", 600.0, 687.0, 30.0, GREEN, 0.0)
+    say(mut out, t, 21.7, to, "whole batch", 880.0, 654.0, 22.0, SOFT, 0.0)
+    say(mut out, t, 21.7, to, "10.8 → 12.6 s", 880.0, 687.0, 30.0, INK, 0.0)
+}
+
+priv fn numbers(mut out: std.bytes.Bytes, t: f32) {
+    let to = END
+    say(mut out, t, NUMBERS - 0.25, to, "Small, and checked", 640.0, 120.0, 48.0, INK, 0.5)
+    for k in 0..4 {
+        let at = NUMBERS - 0.05 + k.to_f32() * 0.16
+        let up = motion.ease_at(motion.Ease.glide(), (t - at) / 1.5)
+        let x = if k % 2 == 0 { 100.0 } else { 660.0 }
+        let y = (if k < 2 { 186.0 } else { 432.0 }) + (1.0 - come(t, at)) * 60.0
+        let alpha = during(t, at, to)
+        rect(mut out, Box { x, y, w: 520.0, h: 220.0 }, 18.0, WHITE, alpha)
+        rect(mut out, Box { x, y: y + 34.0, w: 8.0, h: 152.0 * up }, 0.0, if k == 3 { GREEN } else { GOLD }, alpha)
+        let (value, words) = match k {
+            0 => ("2 ms", "added to a command"),
+            1 => ("0", "background services"),
+            2 => ("${tenths(0.6 * up)} MB", "the whole program"),
+            _ => (thousands((71803.0 * up).to_u64()), "states checked: no overload"),
+        }
+        write(mut out, value, x + 44.0, y + 116.0, 80.0, INK, true, 0.0, alpha)
+        write(mut out, words, x + 46.0, y + 172.0, 26.0, SOFT, false, 0.0, alpha)
+    }
+}
+
+priv fn end(mut out: std.bytes.Bytes, t: f32) {
+    let to = SECONDS + 1.0
+    let k = come(t, END + 0.1)
+    let b = Box { x: 340.0, y: 170.0 + (1.0 - k) * 80.0, w: 600.0, h: 250.0 }
+    ticket(mut out, b, 24.0, GOLD, during(t, END, to))
+    write(mut out, "turn", 640.0, b.y + 172.0, 170.0, INK, true, 0.5, during(t, END, to))
+    say(mut out, t, END + 0.5, to, "One queue for heavy commands.", 640.0, 510.0, 38.0, INK, 0.5)
+    say(mut out, t, END + 0.8, to, "Linux and macOS, written in Blood", 640.0, 566.0, 26.0, SOFT, 0.5)
+}
