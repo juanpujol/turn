@@ -52,7 +52,7 @@ crowd() {
     check "40 at once: started, no third, not two without ci when the second is for ci, left running" "$(awk '
         { d = $1 == "+" ? 1 : -1; n += d; if ($2 != "ci") m += d; s += d > 0 }
         n > most { most = n } m > most_m { most_m = m }
-        END { print s, most <= 2, most_m <= (places > 2 ? 2 : 1), n }' places="$places" marks)" "40 1 1 0"
+        END { print s, (most <= 2), (most_m <= (places > 2 ? 2 : 1)), n }' places="$places" marks)" "40 1 1 0"
     check "40 lines in log, all with an end" "$(grep -cE '^[0-9TZ:-]{20} (ci|check|merge|other) sh waited [0-9.]+s ran [0-9.]+s exit 0 cpu [0-9.]+s$' turn/log) $(lines turn/log)" "40 40"
     check "no tickets left" "$(ls turn)" log
     check "the folder is private" "$(ls -ld turn | cut -c1-10)" drwx------
@@ -240,6 +240,7 @@ P
 }
 
 room() { # Needs a computer that is at least half idle, so it can only tell when a third one starts.
+    : >starts
     kinds=(other) # The last place is for ci.
     for ((i = 2; i < places; i++)); do kinds+=(other); done
     kinds+=(ci other)
@@ -291,7 +292,7 @@ if [[ $1 ]]; then # One part, in the fresh folder.
 fi
 part() { # Runs one part for 20 seconds at most.
     # Bash starts background jobs with Ctrl+C ignored; perl undoes that.
-    TMPDIR=$top perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV' timeout -k 2 20 "$self" "$1" >"$top/$1.out" 2>&1 || echo "FAIL  $1 did not end" >>"$top/$1.out"
+    TMPDIR=$top perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV' timeout -k 2 20 "$self" "$1" >"$top/$1.out" 2>&1; (($? < 124)) || echo "FAIL  $1 did not end" >>"$top/$1.out"
 }
 for p in "${parts[@]}"; do part "$p" & done
 wait
