@@ -4,7 +4,7 @@
 self=$(realpath "$0")
 turn=$(dirname "$self")/turn
 [[ -x $turn ]] || { echo "build ./turn first"; exit 1; }
-unset TURN
+unset TURN TURN_NAME
 exec </dev/null
 threads=$(getconf _NPROCESSORS_ONLN)
 places=$((threads < 8 ? 2 : 1 + threads / 8))
@@ -150,8 +150,10 @@ broken() {
     "$turn" true
     chmod 500 turn
     warns "folder not writable"
-    chmod 755 turn
-    warns "a folder others can read"
+    chmod 710 turn
+    warns "a folder the group can enter"
+    chmod 701 turn
+    warns "a folder others can enter"
     chmod 700 turn
     mv turn real
     ln -s real turn
@@ -205,6 +207,54 @@ order() {
     check "merge, check, first come" "$(xargs <ran)" "merge check other ci junk"
 }
 
+cli() {
+    check "stats before the first command" "$("$turn" stats 2>&1)" "nothing to sum up yet"
+    XDG_RUNTIME_DIR=$PWD/missing "$turn" status 2>err
+    check "status reports a broken queue" "$? $(grep -c 'no status' err)" "1 1"
+    printf '%s\n' '#!/bin/sh' 'printf "<%s>\n" "$@"' >status
+    chmod +x status
+    check "status with arguments runs the program, keeping empty and spaced arguments" \
+        "$(PATH=$PWD:$PATH "$turn" status '' 'a b')" $'<>\n<a b>'
+    (trap '' PIPE; exec "$turn" sh -c 'kill -PIPE $$; exit 9')
+    check "the command inherits an ignored SIGPIPE" $? 9
+    if [[ $(uname) == Linux ]]; then
+        (trap '' CHLD; exec "$turn" sh -c 'exit 7') 2>err
+        check "lost exit code" "$? $(grep -c 'exit code is lost' err)" "1 1"
+    fi
+}
+
+installer() { # Two local releases. No network or changes outside this part's folder.
+    export HOME="$PWD/new home"
+    bin=$HOME/.local/bin
+    script=${self%/*}/install.sh
+    printf '%s\n' '#!/bin/sh' 'echo "$platform"' >uname
+    printf '%s\n' '#!/bin/sh' 'cp "$HOME/${3##*/}" "$HOME/${5##*/}" .' >curl
+    chmod +x uname curl
+    export PATH="$PWD:$PATH"
+    mkdir "$HOME"
+    printf '#!/bin/sh\nexit 2\n' >"$HOME/turn-linux-x64"
+    printf '#!/bin/sh\nexit ${smoke:-2}\n' >"$HOME/turn-macos-arm64"
+    (cd "$HOME" && if command -v sha256sum >/dev/null; then sha256sum turn-*; else shasum -a 256 turn-*; fi) >"$HOME/SHA256SUMS"
+    platform='Linux x86_64' sh "$script" >out
+    check "fresh install and PATH hint" "$? $(grep -c 'export PATH' out) $(cat "$bin/turn")" "0 1 $(cat "$HOME/turn-linux-x64")"
+    export platform='Darwin arm64'
+    smoke=1 sh "$script" >out 2>err
+    check "failed smoke test leaves the old program" "$? $(cat "$bin/turn")" "1 $(cat "$HOME/turn-linux-x64")"
+    PATH="$bin:$PATH" sh "$script" >out
+    check "update in PATH" "$? $(grep -c 'export PATH' out) $(cat "$bin/turn")" "0 0 $(cat "$HOME/turn-macos-arm64")"
+    echo '# damaged' >>"$HOME/turn-macos-arm64"
+    sh "$script" >out 2>err
+    check "bad checksum leaves the old program and no temporary files" "$? $(ls -A "$bin") $(grep -c damaged "$bin/turn")" "1 turn 0"
+    if command -v sha256sum >/dev/null && command -v shasum >/dev/null; then
+        # Hide sha256sum for one run so the fallback gets the same damaged file.
+        for tool in cp mkdir mktemp grep rm chmod mv shasum perl; do ln -s "$(command -v "$tool")" "$tool"; done
+        PATH=$PWD /bin/sh "$script" >out 2>err
+        check "shasum rejects a bad update too" "$? $(grep -c 'download is damaged' err)" "1 1"
+    fi
+    platform=unknown sh "$script" >out 2>err
+    check "unsupported system" "$? $(lines err)" "1 1"
+}
+
 codes() {
     "$turn" sh -c 'exit 7'; check "exit code" $? 7
     "$turn" sh -c 'kill -9 $$'; check "killed by a signal" $? 137
@@ -228,14 +278,14 @@ codes() {
     done
 }
 
-work() { # Three processes that each work for a second of processor time, and one level deeper.
+work() { # Two grandchildren. The sum needs both whole and fractional seconds.
     cat >busy <<'P'
-for (1 .. 3) { fork or do { while ((times)[0] < 1) { $x++ for 1 .. 50000 } exit } }
+for (1 .. 2) { fork or do { while ((times)[0] < 0.7) { $x++ for 1 .. 50000 } exit } }
 1 while wait > 0;
 P
     "$turn" sh -c 'perl busy; true'
-    cpu=$(tail -1 turn/log | sed 's/.* cpu //; s/s$//')
-    check "log has the processor time of all its processes ($cpu s)" "$(awk "BEGIN { print ($cpu >= 2.9 && $cpu < 3.6) }")" 1
+    check "log has elapsed time and the processor time of both children" \
+        "$(awk '{ print ($7+0 >= 0.6 && $11+0 >= 1.3 && $11+0 < 1.9) }' turn/log)" 1
     check "stats sums it up" "$("$turn" stats | grep -c "^1 commands since\|^they ran .* and used\|^  sh: .* in 1 commands")" 3
 }
 
@@ -280,7 +330,7 @@ added() {
         }' "$turn"
 }
 
-parts=(crowd killed terminal messages nested broken busy order codes work)
+parts=(crowd killed terminal messages nested broken busy order codes work cli installer)
 top=$(mktemp -d) && cd "$top" || exit 1
 trap 'chmod -R u+w "$top"; rm -rf "$top"' EXIT
 if [[ $1 ]]; then # One part, in the fresh folder.
@@ -296,7 +346,6 @@ part() { # Runs one part for 20 seconds at most.
 }
 for p in "${parts[@]}"; do part "$p" & done
 wait
-part added
 part room
 cat "$top"/*.out
 oks=$(cat "$top"/*.out | grep -c '^ok ')

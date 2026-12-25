@@ -65,6 +65,8 @@ priv struct Life {
     asked: u64 = 0
     /// It gave its place back and heard of no error.
     finished: bool = false
+    /// A failed log write could have been for this command.
+    unlogged: bool = false
 }
 
 /// What can go wrong in one world until `calm`.
@@ -98,8 +100,6 @@ priv struct Planet {
     free: u64 = 0
     /// Since when a waiter could have had one more place.
     roomy: u64 = 0
-    /// A line for `log` could not be written.
-    unlogged: bool = false
     /// When commands were let go.
     starts: Vec<(u64, u64)> = []
     broken: str = ""
@@ -405,7 +405,11 @@ priv layer Files(me: u64): std.sim.Disk needs { std.sim.Disk, World } {
             World.with { mut p =>
                 p.step(me, "$e")
                 if fault || full { p.tell("$me gets an error: $e") }
-                if path == "$HOME/log" { p.unlogged = true }
+                if path == "$HOME/log" {
+                    // A finisher writes only its own line. A waiter may be reaping any dead owner.
+                    if p.jobs[me].stage == .Ending { p.jobs[me].unlogged = true }
+                    else { for j in mut p.jobs { if j.dead { j.unlogged = true } } }
+                }
                 else if path == "$HOME/room" {}
                 // It does not matter that a lock cannot be opened: closing the file does it too.
                 else if fault || full { if !(op is .Lock { how: .Unlock, .. }) { p.jobs[me].excused = true } }
@@ -449,6 +453,7 @@ priv layer Time(me: u64): std.sys.Clock needs { World } {
     fn sleep(d: std.time.Duration) {
         World.nap(me, d.ns.to_u64())
         World.with { mut p =>
+            if d.ns > 250_000_000 { p.breaks("$me sleeps longer than a quarter second between looks") }
             p.jobs[me].held = .None
             p.jobs[me].excused = false
         }
@@ -648,8 +653,8 @@ priv fn after() needs { World, std.sim.Disk } {
             if l.runs == 0 && !l.dead { p.breaks("$i never ran") }
             let lines = log.split(" job$i ").len() - 1
             // One killed while it writes its line may leave none.
-            let sure = l.placed && !p.unlogged && !l.excused && !(l.dead && (reaper_died || l.dies_ending != NEVER))
-            if l.finished && log.split(" job$i waited ").len() != 2 { p.breaks("$i finished, but log does not say so") }
+            let sure = l.placed && !l.unlogged && !l.excused && !(l.dead && (reaper_died || l.dies_ending != NEVER))
+            if l.finished && log.split(" ${l.kind.word()} job$i waited ").len() != 2 { p.breaks("$i finished, but log does not say so with its rank") }
             if lines > 1 || (sure && lines == 0) { p.breaks("$i has $lines lines in log") }
         }
     }
@@ -676,17 +681,17 @@ priv fn world(move start: Planet) -> (str, str) needs { std.tasks.Tasks } {
     result
 }
 
-priv fn worlds(from: u64, to: u64) needs { std.tasks.Tasks, std.test.Asserts } {
-    for seed in from..to {
-        let (broken, story) = world(made(seed))
-        if broken != "" { std.test.fail_msg("world $seed: $broken\n$story") }
-    }
+priv fn story_of(seed: u64) -> str needs { std.tasks.Tasks, std.test.Asserts } {
+    let (broken, story) = world(made(seed))
+    if broken != "" { std.test.fail_msg("world $seed: $broken\n$story") }
+    story
 }
 
 // A longer search: `blood test -k "sim: 100 worlds" --release --seeds 0:200`. It names the world that
 // broke; `blood test -k "sim: one world" --seed N` shows that one alone.
-test "sim: 100 worlds" (seed: u64) { provide { std.tasks.PoolTasks } { worlds(seed * 100, seed * 100 + 100) } }
-test "sim: one world" (seed: u64) { provide { std.tasks.PoolTasks } { worlds(seed, seed + 1) } }
-test "sim: a world is the same every time" {
-    provide { std.tasks.PoolTasks } { for seed in 0..50 { assert world(made(seed)) == world(made(seed)) } }
+test "sim: 100 worlds" (seed: u64) {
+    provide { std.tasks.PoolTasks } { for i in seed * 100..seed * 100 + 100 { let _ = story_of(i) } }
+}
+test "sim: one world is the same every time" (seed: u64) {
+    provide { std.tasks.PoolTasks } { assert story_of(seed) == story_of(seed) }
 }

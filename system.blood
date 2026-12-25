@@ -86,12 +86,17 @@ priv fn processor() -> Load needs { std.sys.Fs, std.os.Libc, System } {
         let ticks: [u32; 4] = [0; 4]
         let count: u32 = 4
         if System.host_statistics(System.mach_host_self(), CPU_LOAD, mut ticks, mut count) != 0 { return Load {} }
-        let all: u64 = 0
-        for t in ticks { all += t.to_u64() }
-        return Load { idle: ticks[2].to_u64(), all, threads: std.os.cpu_count() }
+        return mac_load(ticks, std.os.cpu_count())
     }
     let bytes = std.sys.Fs.read("/proc/stat") catch { _ => return Load {} }
     proc_stat(std.text.from_utf8_lossy(bytes))
+}
+
+/// The four counters returned by HOST_CPU_LOAD_INFO.
+priv fn mac_load(ticks: [u32; 4], threads: u64) -> Load {
+    let all: u64 = 0
+    for t in ticks { all += t.to_u64() }
+    Load { idle: ticks[2].to_u64(), all, threads }
 }
 
 /// The load that /proc/stat tells, or nothing when it is not whole: a line for the computer and one for

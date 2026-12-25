@@ -69,17 +69,6 @@ test "queue: a waiter hears what runs and goes when the place is free" {
     }
 }
 
-test "queue: two that arrive at the same moment get their own tickets" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
-        begin()?
-        let a = enter(DIR, .Ci, "a", "")?
-        defer a.leave()
-        let b = enter(DIR, .Ci, "b", "")?
-        defer b.leave()
-        assert a.arrived < b.arrived
-    }
-}
-
 test "queue: whoever finds a ticket without a lock deletes it" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
         begin()?
@@ -155,6 +144,8 @@ test "queue: status shows what runs, what waits and what a terminal started" {
         defer b.leave()
         let c = enter(DIR, .Merge, "c", "")?
         defer c.leave()
+        // No gap for a later arrival to slip into.
+        assert b.arrived == t.arrived + 1 && c.arrived == b.arrived + 1
         std.sys.Clock.Test.advance(std.time.millis(1500))
         assert status(DIR)?.lines() == [
             "running check, arrived 4s ago: sh -c one two",
@@ -185,6 +176,18 @@ test "queue: log gets one line per command when it ends" {
             "1970-01-01T00:00:05Z ci a waited 2.0s ran 3.0s exit 7 cpu 8.2s",
             "1970-01-01T00:00:10Z terminal b waited 0.0s ran 0.0s exit 0 cpu 0.0s: zsh < kitty",
         ]
+    }
+}
+
+test "queue: history reads the last four million bytes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(DIR)?
+        let file = std.sys.Fs.open("$DIR/log", .ReadWriteCreateNew)?
+        defer std.sys.Fs.close_quiet(move file)
+        let _ = std.sys.Fs.write_at(file, 0, "abc")?
+        let _ = std.sys.Fs.write_at(file, 4_000_000, "z")?
+        let tail = history(DIR)?
+        assert tail.len() == 4_000_000 && tail.starts_with("bc") && tail.ends_with("z")
     }
 }
 
@@ -257,6 +260,12 @@ priv fn looks_until_open(short_one_at: u64) -> (u64, u64)
     defer b.leave()
     let c = enter(DIR, .Ci, "c", "")?
     defer c.leave()
+    // Neither terminal takes a place. An old sample from before a clock reset must be replaced in full.
+    let t = enter(DIR, .Terminal, "t", "")?
+    defer t.leave()
+    let u = enter(DIR, .Terminal, "u", "")?
+    defer u.leave()
+    std.sys.write_text("$DIR/room", "100000000000 100000000000 100000000000 5 ")?
     let went: (u64, u64) = (0, 0)
     for n in 1..41 {
         if went.0 == 0 && look(DIR, b)? is .Go { went.0 = n }
@@ -338,12 +347,12 @@ test "queue: trouble with the shared look opens nothing and lets nobody past" {
 test "queue: a long command is cut between characters" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
         begin()?
-        let long = "é"
-        for _ in 0..500 { long.push("é") }
-        let a = enter(DIR, .Other, "x$long", "")?
+        let prefix = "x"
+        for _ in 0..99 { prefix.push("é") }
+        let a = enter(DIR, .Other, "${prefix}é", "")?
         defer a.leave()
         assert told(a)? == "go"
-        assert status(DIR)?.len() < 300
+        assert status(DIR)? == "running other, arrived 0s ago: $prefix\n"
     }
 }
 
