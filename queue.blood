@@ -6,6 +6,8 @@
 ///
 /// A command that ends removes its ticket and writes its line in `log`. For one whose owner is gone,
 /// whoever finds the ticket does both.
+///
+/// `room` holds the last `Watch` while commands wait.
 namespace turn
 
 /// A command's own ticket, locked until `finish`, `leave` or the end of the process.
@@ -42,6 +44,37 @@ priv fn take(file: std.os.Fd) -> bool needs { std.sys.Fs } fails { std.sys.IoErr
     true
 }
 
+/// Asked for the processor's work so far; tests answer with numbers of their own.
+pub service Processor { fn load() -> Load }
+
+/// A command starts: what was seen of the processor before no longer counts. When that cannot be
+/// deleted, it is too old in half a second.
+priv fn stir(dir: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove("$dir/room") }
+
+/// How many places are open while something runs. Any trouble means only the first, which is taken.
+priv fn open_places(dir: str) -> u64 needs { std.sys.Fs, std.sys.Clock, Processor } {
+    try { shared_look(dir)? } catch { _ => 1 }
+}
+
+priv fn shared_look(dir: str) -> u64 needs { std.sys.Fs, std.sys.Clock, Processor } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open("$dir/room", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move file)
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, 0, 200, mut bytes)?
+    let n: Vec<u64> = []
+    for word in std.text.from_utf8_lossy(bytes).split(" ") { n.push(std.num.parse_u64(word) ?? 0) }
+    let last: Option<Watch> = if n.len() == 5 { .Some(Watch { at: n[0], idle: n[1], all: n[2], open: n[3] }) } else { .None }
+    let asked = std.sys.Clock.now()
+    if last is .Some(w) && !w.due(asked) { return w.open_at(asked) }
+    let load = Processor.load()
+    let now = std.sys.Clock.now()
+    // An answer that took long does not say when it was true.
+    let w = if now.saturating_sub(asked) > FRESH_NS { watch(.None, now, Load {}) } else { watch(last, now, load) }
+    std.sys.Fs.truncate(file, 0)?
+    let _ = std.sys.Fs.write_at(file, 0, "${w.at} ${w.idle} ${w.all} ${w.open} ")?
+    w.open
+}
+
 /// Gives a new command its ticket. `from` names the parents of a terminal command.
 pub fn enter(dir: str, kind: Kind, command: str, from: str) -> Place
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -55,6 +88,7 @@ pub fn enter(dir: str, kind: Kind, command: str, from: str) -> Place
     let text = command[..command.floor_char_boundary(COMMAND_BYTES)].clone().replace("\n", " ")
     if kind == .Terminal {
         std.sys.Fs.write_all(file, "$RUNS${kind.word()}\n$text ($from)")?
+        stir(dir)
     } else {
         std.sys.Fs.write_all(file, "$WAITS${kind.word()}\n$text")?
     }
@@ -83,7 +117,7 @@ pub fn Place.leave(move p: Place) needs { std.sys.Fs } {
 }
 
 /// Asks "is it me?", and if so marks `me` as running.
-pub fn look(dir: str, me: Place) -> Look needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+pub fn look(dir: str, me: Place) -> Look needs { std.sys.Fs, std.sys.Clock, Processor } fails { std.sys.IoError } {
     let guard = lock(dir)?
     defer guard.release()
     let all = tickets(dir)?
@@ -91,8 +125,11 @@ pub fn look(dir: str, me: Place) -> Look needs { std.sys.Fs, std.sys.Clock } fai
     let .Some(i) = all.find_index({ t => t.arrived == me.arrived }) else {
         fail std.sys.io(.NotFound, "$dir/${me.arrived}")
     }
-    if next(all, now) == .Some(me.arrived) {
+    let busy = all.any({ t => t.running && t.kind != .Terminal })
+    let open = if busy { open_places(dir) } else { 1 }
+    if next(all, now, open) == .Some(me.arrived) {
         let _ = std.sys.Fs.write_at(me.file, 0, RUNS)?
+        stir(dir)
         return .Go
     }
     let names: Vec<str> = []

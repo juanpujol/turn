@@ -50,7 +50,7 @@ Eight equal jobs, each using every core of a 10-core laptop:
 | Average time until a job is done | 10.8 s | 7.0 s |
 | Whole batch | 10.8 s | 12.6 s |
 
-So `turn` does not make the whole batch faster: a waiting command looks for a free place four times a second. It makes each job run at full speed and keeps time limits meaningful. When nothing waits, it adds about 2 ms to a command. `film/measure.sh` measures the table.
+So `turn` does not make the whole batch faster: a waiting command looks for a free place four times a second. It keeps the others from slowing a job down, so time limits stay meaningful. When nothing waits, it adds about 2 ms to a command. `film/measure.sh` measures the table.
 
 ## Use
 
@@ -59,7 +59,7 @@ TURN=check turn pnpm typecheck
 turn status
 ```
 
-`TURN` is the rank: `merge` goes first, then `check`, then everything else. `ci` ranks with everything else, but may use the second place. After 10 minutes of waiting a command goes ahead of all ranks. Commands whose input is a terminal, and commands inside a job, run at once.
+`TURN` is the rank: `merge` goes first, then `check`, then everything else. `ci` ranks with everything else, but one place is kept for it. One command can always run. Another starts only when at least half of the processor was idle for two seconds in which no other command started. So `turn` also gives way to work outside the queue; what already runs goes on. How many depends on the computer: one, and one more for every eight processor threads, but at least two. That makes two places with 8 threads, three with 16 and five with 32. After 10 minutes of waiting a command goes ahead of all ranks. Commands whose input is a terminal, and commands inside a job, run at once.
 
 A missing command returns 127, one that cannot start 126, and death by a signal 128 + the signal.
 
@@ -99,12 +99,13 @@ blood build turn.main -o ./turn
 ./prove.sh
 ```
 
-- `blood test` checks the queue on a fake clock and file system, and the rule in every state that four commands of any rank can reach: at most 2 running, at most 1 of them not `ci`, somebody may start whenever a waiter could use a free place, and every waiter gets its turn or dies. That last one assumes that jobs end, waiters keep asking and time passes. The proof covers the rule in `next.blood`, not the files, locks and processes around it. The order of ranks is tested by example, not proved.
+- `blood test` checks the queue on a fake clock and file system, and the rule in every state that four commands of any rank can reach: never more running than places, always one left for `ci`, never a second one without room, somebody may start whenever a waiter could use a free place, and every waiter gets its turn or dies. That last one assumes that jobs end, waiters keep asking and time passes. It does this for computers with 2, 3 and 4 places, while room comes and goes at any moment. The proof covers who may start in `next.blood`, not the look at the processor and the files, locks and processes around it. The order of ranks is tested by example, not proved.
 - `prove.sh` checks those with real processes.
 
 ## Limits
 
 - Arguments and variables that are not valid UTF-8 reach the command damaged. This comes from Blood.
+- Containers that share a queue must see the computer's clock and processor numbers, as they usually do. One that is shown its own needs a queue of its own.
 - A waiter that is paused (`kill -STOP`) keeps its turn, so others can wait behind it.
 - Someone who deletes the queue folder, or deletes or damages a ticket, while its command runs makes the queue forget that command, so too many can run until it ends.
 - A command in a container, or in a sandbox that hides its parent processes, cannot see a `turn` outside it. Put `turn` inside only, or the inner one waits for the outer one.

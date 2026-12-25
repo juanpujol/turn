@@ -6,33 +6,70 @@ priv fn runs(arrived: u64, kind: Kind) -> Ticket { Ticket { arrived, kind, runni
 
 test "next: merge, then check, then the rest first come first served" {
     let line: Vec<Ticket> = [waits(1, .Ci), waits(2, .Other), waits(3, .Check), waits(4, .Merge)]
-    assert next(line, 9) == .Some(4)
+    assert next(line, 9, 1) == .Some(4)
     line.truncate(3)
-    assert next(line, 9) == .Some(3)
+    assert next(line, 9, 1) == .Some(3)
     line.truncate(2)
-    assert next(line, 9) == .Some(1)
-    assert next([waits(2, .Ci), waits(1, .Other)], 9) == .Some(1)
-    assert next([], 9) == .None
+    assert next(line, 9, 1) == .Some(1)
+    assert next([waits(2, .Ci), waits(1, .Other)], 9, 1) == .Some(1)
+    assert next([], 9, 3) == .None
 }
 
-test "next: two places, one of them for ci only" {
-    assert next([runs(1, .Other), waits(2, .Merge)], 9) == .None
-    assert next([runs(1, .Other), waits(2, .Merge), waits(3, .Ci)], 9) == .Some(3)
-    assert next([runs(1, .Ci), waits(2, .Other)], 9) == .Some(2)
-    assert next([runs(1, .Ci), waits(2, .Ci)], 9) == .Some(2)
-    assert next([runs(1, .Ci), runs(2, .Ci), waits(3, .Merge)], 9) == .None
+test "next: with one open place only one runs, ci or not" {
+    assert next([runs(1, .Other), waits(2, .Merge)], 9, 1) == .None
+    assert next([runs(1, .Other), waits(2, .Ci)], 9, 1) == .None
+    assert next([runs(1, .Other), waits(2, .Merge)], 9, 3) == .Some(2)
+}
+
+test "next: of three places one is for ci only" {
+    assert next([runs(1, .Other), runs(2, .Other), waits(3, .Merge)], 9, 3) == .None
+    assert next([runs(1, .Other), runs(2, .Other), waits(3, .Merge), waits(4, .Ci)], 9, 3) == .Some(4)
+    assert next([runs(1, .Ci), runs(2, .Other), waits(3, .Other)], 9, 3) == .Some(3)
+    assert next([runs(1, .Ci), runs(2, .Ci), waits(3, .Ci)], 9, 3) == .Some(3)
+    assert next([runs(1, .Ci), runs(2, .Ci), runs(3, .Ci), waits(4, .Merge)], 9, 3) == .None
 }
 
 test "next: a terminal command takes no place" {
-    assert next([runs(1, .Terminal), runs(2, .Terminal), waits(3, .Other)], 9) == .Some(3)
+    assert next([runs(1, .Terminal), runs(2, .Terminal), waits(3, .Other)], 9, 1) == .Some(3)
 }
 
 test "next: after ten minutes a waiter goes ahead of all ranks, oldest first" {
     let line: Vec<Ticket> = [waits(2, .Ci), waits(1, .Other), waits(3, .Merge)]
-    assert next(line, 600_000_000_000) == .Some(3)
-    assert next(line, 600_000_000_001) == .Some(1)
-    assert next(line, 600_000_000_002) == .Some(1)
-    assert next([waits(PATIENCE_NS, .Merge)], 0) == .Some(PATIENCE_NS)
+    assert next(line, 600_000_000_000, 1) == .Some(3)
+    assert next(line, 600_000_000_001, 1) == .Some(1)
+    assert next(line, 600_000_000_002, 1) == .Some(1)
+    assert next([waits(PATIENCE_NS, .Merge)], 0, 1) == .Some(PATIENCE_NS)
+}
+
+test "watch: places open when half of the processor was idle since the last look, two to four seconds ago" {
+    let s: u64 = 1_000_000_000
+    let first = watch(.None, 10 * s, Load { idle: 500, all: 1000, threads: 16 })
+    assert first.open == 1 && !first.due(11 * s) && first.due(12 * s)
+    assert watch(.Some(first), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).open == 3
+    assert watch(.Some(first), 12 * s, Load { idle: 599, all: 1200, threads: 16 }).open == 1
+    assert watch(.Some(first), 14 * s, Load { idle: 900, all: 1400, threads: 16 }).open == 1
+    // The system told nothing, once or twice, or started anew.
+    assert watch(.Some(first), 12 * s, Load {}).open == 1
+    assert watch(.Some(watch(.None, 10 * s, Load {})), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).open == 1
+    assert first.due(9 * s) && watch(.Some(first), 9 * s, Load { idle: 1000, all: 1200, threads: 16 }).open == 1
+    // An answer counts for half a second.
+    let open = Watch { at: 10 * s, idle: 1, all: 1, open: 3 }
+    assert open.open_at(10 * s + FRESH_NS) == 3 && open.open_at(10 * s + FRESH_NS + 1) == 1 && open.open_at(9 * s) == 1
+}
+
+test "next: never more than the open places, for many sizes" {
+    for open in 1..20 {
+        let line: Vec<Ticket> = [waits(99, .Ci), waits(98, .Merge)]
+        for n in 0..open { line.push(runs(n, .Ci)) }
+        assert next(line, 100, open) == .None
+        assert next(line, 100, open + 1) == .Some(98)
+    }
+}
+
+test "proc_stat: idle, all and threads, or nothing" {
+    let l = proc_stat("cpu  1 2 3 40 5 6 7 8 9 10\ncpu0 1 1 1 1 1 1 1 1 1 1\ncpu1 1 1 1 1 1 1 1 1 1 1\nintr 7\ncpu9 x\n")
+    assert l.idle == 40 && l.all == 72 && l.threads == 2
+    for bad in ["", "\n", "cpu", "cpu  \n", "cpu  1 2 3 4\n", "cpu  1 2 3 x 5 6 7 8\n", "intr 1\n"] { assert proc_stat(bad).all == 0 }
 }
 
 test "before: a waiter is behind those that go first" {
@@ -41,8 +78,15 @@ test "before: a waiter is behind those that go first" {
     assert !before(waits(1, .Ci), waits(1, .Ci), 9)
 }
 
+test "places: one, and one more for every eight threads, at least two" {
+    let want: [u64; 6] = [2, 2, 2, 3, 5, 17]
+    let threads: [u64; 6] = [1, 4, 15, 16, 32, 128]
+    for i in 0..6 { assert places(threads[i]) == want[i] }
+}
+
 // The model: four commands that arrive as any rank, start, end, die and come back, and time that
-// passes for the longest waiter first. `next` is the real one, asked with real tickets.
+// passes for the longest waiter first. Whether the processor has room can change at any moment.
+// `next` is the real one, asked with real tickets.
 const COMMANDS: u8 = 4
 
 @derive(Eq, Hash)
@@ -50,10 +94,10 @@ priv struct Job { who: u8, kind: Kind, old: bool = false }
 
 /// `waiting` is in order of arrival, `running` in order of `who`.
 @derive(Eq, Hash)
-priv struct State { waiting: Vec<Job>, running: Vec<Job> }
+priv struct State { waiting: Vec<Job>, running: Vec<Job>, room: bool = false }
 
 @derive(Copy, Eq)
-priv enum Act { Arrive { who: u8, kind: Kind }, Start { who: u8 }, End { who: u8 }, Die { who: u8 }, TenMinutes }
+priv enum Act { Arrive { who: u8, kind: Kind }, Start { who: u8 }, End { who: u8 }, Die { who: u8 }, TenMinutes, Room }
 
 @derive(Copy, Eq)
 priv enum Fact { Waits { who: u8 }, WaitsNot { who: u8 } }
@@ -61,8 +105,9 @@ priv enum Fact { Waits { who: u8 }, WaitsNot { who: u8 } }
 @derive(Copy, Eq)
 priv enum Law { Looks { who: u8 }, Ends { who: u8 }, TimePasses }
 
+/// A computer with so many places.
 @derive(Copy)
-priv struct Queue {}
+priv struct Queue { places: u64 }
 
 /// The clock stands so that an old waiter has waited ten minutes or more and any other a bit less.
 const MODEL_NOW: u64 = PATIENCE_NS + 100
@@ -77,9 +122,9 @@ priv fn line_of(s: State) -> Vec<Ticket> {
 }
 
 /// Which waiter the real rule lets start.
-priv fn chosen(s: State) -> Option<u8> {
+priv fn chosen(m: Queue, s: State) -> Option<u8> {
     let line = line_of(s)
-    let .Some(id) = next(line, MODEL_NOW) else { return .None }
+    let .Some(id) = next(line, MODEL_NOW, if s.room { m.places } else { 1 }) else { return .None }
     for i in 0..s.waiting.len() {
         if line[i].arrived == id { return .Some(s.waiting[i].who) }
     }
@@ -97,7 +142,7 @@ priv fn not_ci(s: State) -> u64 {
     n
 }
 
-priv fn step(s: State, a: Act) -> Option<State> {
+priv fn step(m: Queue, s: State, a: Act) -> Option<State> {
     let n = s.clone()
     match a {
         .Arrive { who, kind } => {
@@ -105,7 +150,7 @@ priv fn step(s: State, a: Act) -> Option<State> {
             n.waiting.push(Job { who, kind })
         },
         .Start { who } => {
-            if chosen(s) != .Some(who) { return .None }
+            if chosen(m, s) != .Some(who) { return .None }
             let .Some(i) = index_of(s.waiting, who) else { return .None }
             n.running.push(Job { who, kind: s.waiting[i].kind })
             n.running.sort_by { x, y => x.who.cmp(y.who) }
@@ -119,6 +164,7 @@ priv fn step(s: State, a: Act) -> Option<State> {
             let .Some(i) = index_of(s.waiting, who) else { return .None }
             let _ = try n.waiting.remove(i)
         },
+        .Room => { n.room = !s.room },
         .TenMinutes => {
             for i in 0..s.waiting.len() {
                 if !s.waiting[i].old {
@@ -137,6 +183,7 @@ impl verify.Model<State, Act> for Queue {
     fn actions(_m: Self, s: State, mut out: Vec<Act>) {
         // `verify` drops the ones `step` refuses.
         out.push(.TenMinutes)
+        out.push(.Room)
         for who in 0..COMMANDS {
             for kind in [Kind.Merge, Kind.Check, Kind.Other, Kind.Ci] { out.push(.Arrive { who, kind }) }
             out.push(.Start { who })
@@ -144,13 +191,16 @@ impl verify.Model<State, Act> for Queue {
             out.push(.Die { who })
         }
     }
-    fn step(_m: Self, s: State, a: Act) -> Option<State> { step(s, a) }
-    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
-        if s.running.len() > 2 { broken.push(verify.FailureId.invariant("state", .Custom("more than 2 running"))) }
-        if not_ci(s) > 1 { broken.push(verify.FailureId.invariant("state", .Custom("more than 1 not ci running"))) }
-        if s.running.len() < 2 && chosen(s) is .None {
+    fn step(m: Self, s: State, a: Act) -> Option<State> { step(m, s, a) }
+    fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        let n = s.running.len()
+        let starts = chosen(m, s) is .Some(_)
+        if n > m.places { broken.push(verify.FailureId.invariant("state", .Custom("more running than places"))) }
+        if not_ci(s) >= m.places { broken.push(verify.FailureId.invariant("state", .Custom("no place left for ci"))) }
+        if n > 0 && !s.room && starts { broken.push(verify.FailureId.invariant("state", .Custom("one more may start without room"))) }
+        if (n == 0 || (s.room && n < m.places)) && !starts {
             for j in s.waiting {
-                if j.kind == .Ci || not_ci(s) == 0 {
+                if n == 0 || j.kind == .Ci || not_ci(s) + 1 < m.places {
                     broken.push(verify.FailureId.invariant("state", .Custom("a free place and nobody may start")))
                     return
                 }
@@ -171,7 +221,7 @@ impl verify.Temporal<State, Act, Fact, Law> for Queue {
             .Start { who } => .Some(.Looks { who }),
             .End { who } => .Some(.Ends { who }),
             .TenMinutes => .Some(.TimePasses),
-            .Arrive { .. } | .Die { .. } => .None,
+            .Arrive { .. } | .Die { .. } | .Room => .None,
         }
     }
     fn law_bit(_m: Self, law: Law) -> u8 {
@@ -194,6 +244,7 @@ impl verify.Named<Act> for Queue {
             .Start { who } => "$who starts",
             .End { who } => "$who ends",
             .Die { who } => "$who dies waiting",
+            .Room => "the processor gets room, or loses it",
             .TenMinutes => "the longest waiter not yet old has waited ten minutes",
         }
     }
@@ -206,15 +257,19 @@ impl verify.Statechart for State {
         for j in s.waiting { out.push("${j.who}:${j.kind.word()}${if j.old { "(old)" } else { "" }} ") }
         out.push("] running[")
         for j in s.running { out.push("${j.who}:${j.kind.word()} ") }
-        out.push("]")
+        out.push(if s.room { "] room" } else { "] no room" })
         out
     }
 }
 
-test "every state four commands can reach keeps the rule, and every waiter gets its turn or dies" {
-    let sp = verify.spec<Queue, State, Act>(Queue {})
-    let found = sp.try_explore(.{ name: "queue", deadlock: true })
+priv fn prove(places: u64) needs { std.test.Asserts } {
+    let sp = verify.spec<Queue, State, Act>(Queue { places })
+    let found = sp.try_explore(.{ name: "queue" })
     if !(found.verdict is .Proved { .. }) { std.test.fail_msg(sp.format_proof("queue", found.verdict, .None)) }
     let turns = sp.try_liveness(found.space, .{ name: "queue" })
     if !(turns is .Proved { .. }) { std.test.fail_msg(sp.format_proof("queue", turns, .None)) }
 }
+
+test "every state four commands can reach keeps the rule and all get their turn or die, 2 places" { prove(2) }
+test "every state four commands can reach keeps the rule and all get their turn or die, 3 places" { prove(3) }
+test "every state four commands can reach keeps the rule and all get their turn or die, 4 places" { prove(4) }

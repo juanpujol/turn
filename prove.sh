@@ -8,7 +8,7 @@ unset TURN
 exec </dev/null
 
 check() { # name, got, want
-    if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; fi
+    if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; failed=1; fi
 }
 lines() { cat "$@" | wc -l | xargs; }
 now() { perl -MTime::HiRes=time -e 'printf "%d", time * 1e6'; }
@@ -18,6 +18,7 @@ in_terminal() { # Runs the shell line $1 in a new terminal.
 sees() { # Waits up to 5 seconds for a line in `turn status`.
     for _ in {1..100}; do "$turn" status 2>&1 | grep -q "$1" && return; sleep 0.05; done
     echo "FAIL  never saw '$1' in turn status"
+    failed=1
 }
 hold() { # Takes the place for commands that are not ci. Sets $holder.
     "$turn" sleep 30 2>held & holder=$!
@@ -34,7 +35,7 @@ crowd() {
     check "40 at once: started, most running, most not ci, left running" "$(awk '
         { d = $1 == "+" ? 1 : -1; n += d; if ($2 != "ci") m += d; s += d > 0 }
         n > most { most = n } m > most_m { most_m = m }
-        END { print s, most, most_m, n }' marks)" "40 2 1 0"
+        END { print s, most, most_m, n }' marks)" "40 1 1 0"
     check "40 lines in log, all with an end" "$(grep -cE '^[0-9TZ:-]{20} (ci|check|merge|other) sh waited [0-9.]+s ran [0-9.]+s exit 0 cpu [0-9.]+s$' turn/log) $(lines turn/log)" "40 40"
     check "no tickets left" "$(ls turn)" log
     check "the folder is private" "$(ls -ld turn | cut -c1-10)" drwx------
@@ -172,12 +173,12 @@ busy() {
 order() {
     hold
     for kind in other check merge ci junk; do
-        TURN=$kind "$turn" sh -c 'echo $TURN >>ran' 2>/dev/null &
-        [[ $kind == ci ]] && wait $! || sees "waiting.*echo" && sleep 0.1
+        TURN=$kind "$turn" sh -c "echo $kind >>ran" 2>/dev/null &
+        sees "waiting.*echo $kind"
     done
     free
     wait
-    check "ci goes beside, then merge, check, first come" "$(xargs <ran)" "ci merge check other junk"
+    check "merge, check, first come" "$(xargs <ran)" "merge check other ci junk"
 }
 
 codes() {
@@ -212,6 +213,26 @@ P
     check "stats sums it up" "$("$turn" stats | grep -c "^1 commands since\|^they ran .* and used\|^  sh: .* in 1 commands")" 3
 }
 
+room() { # Needs a computer that is at least half idle, so it can only tell when more places open.
+    threads=$(getconf _NPROCESSORS_ONLN)
+    places=$((threads < 8 ? 2 : 1 + threads / 8))
+    "$turn" sleep 14 & more=($!)
+    sees "running other"
+    start=$(now)
+    TURN=ci "$turn" sleep 14 2>/dev/null & more+=($!)
+    for ((i = 1; i < places; i++)); do "$turn" sleep 14 2>/dev/null & more+=($!); done
+    for _ in {1..90}; do [[ $("$turn" status | grep -c ^running) == "$places" ]] && break; sleep 0.1; done
+    took=$((($(now) - start) / 1000000))
+    if [[ $("$turn" status | grep -c ^running) == "$places" ]]; then
+        check "with room: $places run, one of them ci, the next waits" "$("$turn" status | cut -d' ' -f1,2 | sort | uniq -c | xargs)" "1 running ci, $((places - 1)) running other, 1 waiting other,"
+        check "each took two quiet seconds ($took s in all)" "$((took >= 2 * (places - 1)))" 1
+    else
+        echo "time  no room on this computer now: not tested that more places open"
+    fi
+    kill "${more[@]}"
+    wait 2>/dev/null
+}
+
 added() {
     perl -MTime::HiRes=time -e '
         for (1 .. 150) {
@@ -232,18 +253,20 @@ parts=(crowd killed terminal messages nested broken busy order codes work)
 top=$(mktemp -d) && cd "$top" || exit 1
 trap 'chmod -R u+w "$top"; rm -rf "$top"' EXIT
 if [[ $1 ]]; then # One part, in the fresh folder.
-    [[ " ${parts[*]} added " == *" $1 "* ]] || { echo "parts: ${parts[*]} added"; exit 2; }
+    [[ " ${parts[*]} room added " == *" $1 "* ]] || { echo "parts: ${parts[*]} room added"; exit 2; }
     export XDG_RUNTIME_DIR=$top
+    failed=0
     "$1"
-    exit 0
+    exit "$failed"
 fi
-part() { # Runs one part for 15 seconds at most.
+part() { # Runs one part for 20 seconds at most.
     # Bash starts background jobs with Ctrl+C ignored; perl undoes that.
-    TMPDIR=$top perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV' timeout -k 2 15 "$self" "$1" >"$top/$1.out" 2>&1 || echo "FAIL  $1 did not end" >>"$top/$1.out"
+    TMPDIR=$top perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV' timeout -k 2 20 "$self" "$1" >"$top/$1.out" 2>&1 || echo "FAIL  $1 did not end" >>"$top/$1.out"
 }
 for p in "${parts[@]}"; do part "$p" & done
 wait
 part added
+part room
 cat "$top"/*.out
 oks=$(cat "$top"/*.out | grep -c '^ok ')
 fails=$(cat "$top"/*.out | grep -cvE '^(ok|time) ')

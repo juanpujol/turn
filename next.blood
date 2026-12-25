@@ -44,8 +44,11 @@ pub fn before(a: Ticket, b: Ticket, now: u64) -> bool {
     x < y || (x == y && a.arrived < b.arrived)
 }
 
-/// The waiter that may start now: two places, at most one of them for a command that is not ci.
-pub fn next(tickets: Vec<Ticket>, now: u64) -> Option<u64> {
+/// The places of a computer with so many processor threads: one, and one more for every eight.
+pub fn places(threads: u64) -> u64 { if threads < 8 { 2 } else { 1 + threads / 8 } }
+
+/// The waiter that may start now, when `open` places are open. The last of several is only for ci.
+pub fn next(tickets: Vec<Ticket>, now: u64, open: u64) -> Option<u64> {
     let running: u64 = 0
     let not_ci: u64 = 0
     for t in tickets {
@@ -54,12 +57,47 @@ pub fn next(tickets: Vec<Ticket>, now: u64) -> Option<u64> {
             if t.kind != .Ci { not_ci += 1 }
         }
     }
-    if running >= 2 { return .None }
+    if running >= open { return .None }
+    let for_all = if open > 1 { open - 1 } else { 1 }
     let first: Option<u64> = .None
     for i in 0..tickets.len() {
-        if tickets[i].running || (not_ci >= 1 && tickets[i].kind != .Ci) { continue }
+        if tickets[i].running || (not_ci >= for_all && tickets[i].kind != .Ci) { continue }
         if first is .Some(f) && !before(tickets[i], tickets[f], now) { continue }
         first = .Some(i)
     }
     if first is .Some(f) { .Some(tickets[f].arrived) } else { .None }
+}
+
+/// How long the processor must have had room, with no command starting.
+pub const QUIET_NS: u64 = 2_000_000_000
+
+/// How long an answer about the processor counts: every waiter looks once in that time.
+pub const FRESH_NS: u64 = 500_000_000
+
+/// The whole computer's processor: its threads, and its time since the start in ticks of any length,
+/// spent idle and in all. All zero when the system does not tell.
+@derive(Copy)
+pub struct Load { pub idle: u64 = 0, pub all: u64 = 0, pub threads: u64 = 0 }
+
+/// The last look at the processor, shared by all waiters, and how many places are open since then.
+/// It is thrown away whenever a command starts, since that one may not work at full speed yet.
+@derive(Copy, Eq)
+pub struct Watch { pub at: u64, pub idle: u64, pub all: u64, pub open: u64 = 1 }
+
+/// Whether it is time to look again.
+pub fn Watch.due(w: Watch, now: u64) -> bool { now < w.at || now - w.at >= QUIET_NS }
+
+/// The places that are open at `now`, before the next look.
+pub fn Watch.open_at(w: Watch, now: u64) -> u64 { if now >= w.at && now - w.at <= FRESH_NS { w.open } else { 1 } }
+
+/// A new look at the processor. All places are open when it was at least half idle since the last one;
+/// after a long gap that says nothing about now.
+pub fn watch(last: Option<Watch>, now: u64, load: Load) -> Watch {
+    let w = Watch { at: now, idle: load.idle, all: load.all }
+    let .Some(old) = last else { return w }
+    if now < old.at + QUIET_NS || now >= old.at + 2 * QUIET_NS { return w }
+    let all = load.all.saturating_sub(old.all)
+    let idle = load.idle.saturating_sub(old.idle)
+    if old.all > 0 && all > 0 && idle * 2 >= all { w.open = places(load.threads) }
+    w
 }

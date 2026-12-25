@@ -2,6 +2,13 @@
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org), versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Features
+
+- more commands start when the processor has room, and only then; the place kept for `ci` waits for room too
+- the number of places follows from the computer: one, and one more for every eight processor threads, at least two
+
 ## [0.2.0](https://github.com/juanpujol/turn/compare/v0.1.0...v0.2.0) (2026-12-25)
 
 ### Features

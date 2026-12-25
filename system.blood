@@ -8,6 +8,10 @@ pub extern service System {
     fn confstr(name: i32, @ptr mut into: [u8], size: u64) -> u64 = "confstr";
     @target(os: "macos")
     fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut into: [u8]) -> i32 = "proc_pidinfo";
+    @target(os: "macos")
+    fn mach_host_self() -> u32 = "mach_host_self";
+    @target(os: "macos")
+    fn host_statistics(host: u32, flavor: i32, @ptr mut into: [u32], mut count: u32) -> i32 = "host_statistics";
 }
 
 /// `_CS_DARWIN_USER_TEMP_DIR`: the user's own folder. TMPDIR would do, but tools change it.
@@ -16,6 +20,8 @@ const USER_TEMP_DIR: i32 = 65537
 const SHORT_INFO: i32 = 13
 /// `RUSAGE_CHILDREN`.
 const CHILDREN: i32 = -1
+/// `HOST_CPU_LOAD_INFO`: ticks for programs, for the system, idle and for programs of low priority.
+const CPU_LOAD: i32 = 3
 
 /// What the system tells of one process. All empty when it is gone.
 struct Process { parent: str = "", name: str = "" }
@@ -68,6 +74,44 @@ pub fn used() -> u64 needs { System } {
     let words: [u64; 34] = [0; 34]
     if System.getrusage(CHILDREN, mut words) != 0 { return 0 }
     (words[0] + words[2]) * 1_000_000_000 + ((words[1] & 0xffff_ffff) + (words[3] & 0xffff_ffff)) * 1000
+}
+
+pub layer RealProcessor: Processor needs { std.sys.Fs, std.os.Libc, System } {
+    fn load() -> Load { processor() }
+}
+
+/// What the processor did so far. In a container too it is usually the whole computer's.
+priv fn processor() -> Load needs { std.sys.Fs, std.os.Libc, System } {
+    if std.os.target() is .MacOs {
+        let ticks: [u32; 4] = [0; 4]
+        let count: u32 = 4
+        if System.host_statistics(System.mach_host_self(), CPU_LOAD, mut ticks, mut count) != 0 { return Load {} }
+        let all: u64 = 0
+        for t in ticks { all += t.to_u64() }
+        return Load { idle: ticks[2].to_u64(), all, threads: std.os.cpu_count() }
+    }
+    let bytes = std.sys.Fs.read("/proc/stat") catch { _ => return Load {} }
+    proc_stat(std.text.from_utf8_lossy(bytes))
+}
+
+/// The load that /proc/stat tells, or nothing when it is not whole: a line for the computer and one for
+/// each thread, `cpu USER NICE SYSTEM IDLE IOWAIT IRQ SOFTIRQ STEAL ...`. Waiting for a disk is not idle:
+/// one more command would wait for it too.
+pub fn proc_stat(text: str) -> Load {
+    let load = Load {}
+    for line in text.lines() {
+        if !line.starts_with("cpu") { break }
+        if !line.starts_with("cpu ") {
+            load.threads += 1
+            continue
+        }
+        let ticks: Vec<u64> = []
+        for w in line[4..].trim().split(" ") { ticks.push(std.num.parse_u64(w) catch { _ => return Load {} }) }
+        if ticks.len() < 8 { return Load {} }
+        for i in 0..8 { load.all += ticks[i] }
+        load.idle = ticks[3]
+    }
+    load
 }
 
 /// The bytes before the first zero.
