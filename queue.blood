@@ -1,0 +1,184 @@
+/// The queue on disk: a folder with one locked ticket file per command, and `log`.
+///
+/// A ticket file is named by when its command arrived and holds `waits KIND` or `runs. KIND`, then
+/// the command. Its owner keeps it locked, so a free lock means the owner is gone. Tickets are read
+/// and changed only while holding the folder's own lock, `.queue.lock`.
+///
+/// A command that ends removes its ticket and writes its line in `log`. For one whose owner is gone,
+/// whoever finds the ticket does both.
+namespace turn
+
+/// A command's own ticket, locked until `finish`, `leave` or the end of the process.
+pub linear struct Place {
+    pub arrived: u64
+    priv file: std.os.Fd
+}
+
+/// What a waiter hears: start now, or how many are ahead and which programs run.
+pub enum Look { Go, Wait { ahead: u64, running: str } }
+
+const LOCK_WAIT_S: i64 = 2
+const COMMAND_BYTES: u64 = 200
+const WAITS: str = "waits "
+const RUNS: str = "runs. "
+
+/// Makes the folder if needed and locks it. Refuses one that others can enter: commands can hold secrets.
+priv fn lock(dir: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(dir, 448) catch {
+        std.sys.IoError { kind: .Exists, .. } => (),
+        _ => ?,
+    }
+    let folder = std.sys.Fs.stat(dir)?
+    if folder.kind != .Dir || folder.mode & 63 != 0 { fail std.sys.io(.Denied, dir) }
+    std.sys.Fs.lock_path_within("$dir/queue", std.time.seconds(LOCK_WAIT_S))?
+}
+
+/// Whether `file` was free and is now locked by us.
+priv fn take(file: std.os.Fd) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.lock(file, .ExclusiveNonBlocking) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return false,
+        _ => ?,
+    }
+    true
+}
+
+/// Gives a new command its ticket. `from` names the parents of a terminal command.
+pub fn enter(dir: str, kind: Kind, command: str, from: str) -> Place
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let guard = lock(dir)?
+    defer guard.release()
+    let arrived = std.sys.Clock.now()
+    while std.sys.Fs.exists("$dir/$arrived")? { arrived += 1 }
+    let file = std.sys.Fs.open("$dir/$arrived", .ReadWriteCreateNew)?
+    errdefer std.sys.Fs.close_quiet(move file)
+    let _ = take(file)?
+    let text = command[..command.floor_char_boundary(COMMAND_BYTES)].clone().replace("\n", " ")
+    if kind == .Terminal {
+        std.sys.Fs.write_all(file, "$RUNS${kind.word()}\n$text ($from)")?
+    } else {
+        std.sys.Fs.write_all(file, "$WAITS${kind.word()}\n$text")?
+    }
+    Place { arrived, file }
+}
+
+/// Gives the place back and writes the command's line in `log`.
+pub fn Place.finish(move p: Place, dir: str, started: u64, code: u8, from: str)
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let Place { arrived, file } = move p
+    defer std.sys.Fs.close_quiet(move file)
+    let ended = std.sys.Clock.now()
+    let guard = lock(dir)?
+    defer guard.release()
+    let path = "$dir/$arrived"
+    let .Some(t) = read(file, arrived)? else { fail std.sys.io(.Invalid, path) }
+    std.sys.Fs.remove(path)?
+    let parents = if t.kind == .Terminal { ": $from" } else { "" }
+    log(dir, t, "waited ${seconds(t.age(started))} ran ${seconds(ended.saturating_sub(started))} exit $code$parents")?
+}
+
+/// Gives the place back without a word, as the end of the process does.
+pub fn Place.leave(move p: Place) needs { std.sys.Fs } {
+    let Place { file, .. } = move p
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// Asks "is it me?", and if so marks `me` as running.
+pub fn look(dir: str, me: Place) -> Look needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let guard = lock(dir)?
+    defer guard.release()
+    let all = tickets(dir)?
+    let now = std.sys.Clock.now()
+    let .Some(i) = all.find_index({ t => t.arrived == me.arrived }) else {
+        fail std.sys.io(.NotFound, "$dir/${me.arrived}")
+    }
+    if next(all, now) == .Some(me.arrived) {
+        let _ = std.sys.Fs.write_at(me.file, 0, RUNS)?
+        return .Go
+    }
+    let names: Vec<str> = []
+    for t in all {
+        if t.running && t.kind != .Terminal {
+            names.push(program(t))
+        }
+    }
+    .Wait { ahead: ahead(all, all[i], now), running: std.text.join(names, ", ") }
+}
+
+/// One line per command, running ones first.
+pub fn status(dir: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let guard = lock(dir)?
+    defer guard.release()
+    let all = tickets(dir)?
+    let now = std.sys.Clock.now()
+    let runs = ""
+    let waits = ""
+    for t in all {
+        let since = "${t.kind.word()}, arrived ${seconds(t.age(now))} ago"
+        if t.running { runs.push("running $since: ${t.command}\n") }
+        else { waits.push("waiting $since, ${ahead(all, t, now)} ahead: ${t.command}\n") }
+    }
+    "$runs$waits"
+}
+
+priv fn ahead(all: Vec<Ticket>, me: Ticket, now: u64) -> u64 {
+    let n: u64 = 0
+    for t in all { if !t.running && before(t, me, now) { n += 1 } }
+    n
+}
+
+/// Every live ticket. Ends those whose owner is gone and skips what is not a ticket.
+priv fn tickets(dir: str) -> Vec<Ticket> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let out: Vec<Ticket> = []
+    for e in std.sys.Fs.list(dir)? {
+        if e.kind != .File { continue }
+        let path = "$dir/${e.name}"
+        let arrived = std.num.parse_u64(e.name) catch { _ => continue }
+        let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move file)
+        let gone = take(file)?
+        let ticket = read(file, arrived)?
+        if gone { std.sys.Fs.remove(path)? }
+        let .Some(t) = ticket else { continue }
+        if gone {
+            // Rounded up: nobody saw it end, only that it is over by now.
+            let most = seconds(t.age(std.sys.Clock.now()) + 999_999_999)
+            let what = if t.running { "ended unseen" } else { "stopped waiting" }
+            // A line that cannot be written must not cost the caller its place in the queue.
+            let _ = try log(dir, t, "$what within $most")
+        } else {
+            out.push(t)
+        }
+    }
+    out
+}
+
+priv fn read(file: std.os.Fd, arrived: u64) -> Option<Ticket> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, 0, 4096, mut bytes)?
+    parse(arrived, std.text.from_utf8_lossy(bytes))
+}
+
+priv fn parse(arrived: u64, text: str) -> Option<Ticket> {
+    let end = text.find("\n") catch { _ => return .None }
+    let running = text.starts_with(RUNS)
+    if !running && !text.starts_with(WAITS) { return .None }
+    let kind = Kind.named(text[RUNS.len()..end])?
+    if kind == .Terminal && !running { return .None }
+    .Some(Ticket { arrived, kind, running, command: text[end + 1..].clone() })
+}
+
+/// The name of the program that `t` runs, without its folder and arguments: those can hold secrets.
+priv fn program(t: Ticket) -> str { std.path.file_name(t.command.split(" ")[0]) ?? "?" }
+
+priv fn seconds(ns: u64) -> str { "${ns / 1_000_000_000}s" }
+
+/// Adds the line for `t`: when it arrived, its kind, its program and `what` became of it.
+priv fn log(dir: str, t: Ticket, what: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let s: i64 = 1_000_000_000
+    let arrived = std.sys.Clock.wall().ns - t.age(std.sys.Clock.now()).to_i64()
+    let when = std.time.format_rfc3339(std.time.Timestamp { ns: arrived / s * s })
+    // Not opened to append: on a pipe that nobody reads, that would wait forever.
+    let file = std.sys.Fs.open("$dir/log", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move file)
+    let _ = std.sys.Fs.write_at(file, std.sys.Fs.size(file)?, "$when ${t.kind.word()} ${program(t)} $what\n")?
+}

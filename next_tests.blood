@@ -1,0 +1,220 @@
+/// The rule by example, then in every state four commands can reach.
+namespace turn
+
+priv fn waits(arrived: u64, kind: Kind) -> Ticket { Ticket { arrived, kind, running: false } }
+priv fn runs(arrived: u64, kind: Kind) -> Ticket { Ticket { arrived, kind, running: true } }
+
+test "next: merge, then check, then the rest first come first served" {
+    let line: Vec<Ticket> = [waits(1, .Ci), waits(2, .Other), waits(3, .Check), waits(4, .Merge)]
+    assert next(line, 9) == .Some(4)
+    line.truncate(3)
+    assert next(line, 9) == .Some(3)
+    line.truncate(2)
+    assert next(line, 9) == .Some(1)
+    assert next([waits(2, .Ci), waits(1, .Other)], 9) == .Some(1)
+    assert next([], 9) == .None
+}
+
+test "next: two places, one of them for ci only" {
+    assert next([runs(1, .Other), waits(2, .Merge)], 9) == .None
+    assert next([runs(1, .Other), waits(2, .Merge), waits(3, .Ci)], 9) == .Some(3)
+    assert next([runs(1, .Ci), waits(2, .Other)], 9) == .Some(2)
+    assert next([runs(1, .Ci), waits(2, .Ci)], 9) == .Some(2)
+    assert next([runs(1, .Ci), runs(2, .Ci), waits(3, .Merge)], 9) == .None
+}
+
+test "next: a terminal command takes no place" {
+    assert next([runs(1, .Terminal), runs(2, .Terminal), waits(3, .Other)], 9) == .Some(3)
+}
+
+test "next: after ten minutes a waiter goes ahead of all ranks, oldest first" {
+    let line: Vec<Ticket> = [waits(2, .Ci), waits(1, .Other), waits(3, .Merge)]
+    assert next(line, 600_000_000_000) == .Some(3)
+    assert next(line, 600_000_000_001) == .Some(1)
+    assert next(line, 600_000_000_002) == .Some(1)
+    assert next([waits(PATIENCE_NS, .Merge)], 0) == .Some(PATIENCE_NS)
+}
+
+test "before: a waiter is behind those that go first" {
+    assert before(waits(2, .Merge), waits(1, .Check), 9)
+    assert before(waits(1, .Ci), waits(2, .Other), 9)
+    assert !before(waits(1, .Ci), waits(1, .Ci), 9)
+}
+
+// The model: four commands that arrive as any rank, start, end, die and come back, and time that
+// passes for the longest waiter first. `next` is the real one, asked with real tickets.
+const COMMANDS: u8 = 4
+
+@derive(Eq, Hash)
+priv struct Job { who: u8, kind: Kind, old: bool = false }
+
+/// `waiting` is in order of arrival, `running` in order of `who`.
+@derive(Eq, Hash)
+priv struct State { waiting: Vec<Job>, running: Vec<Job> }
+
+@derive(Copy, Eq)
+priv enum Act { Arrive { who: u8, kind: Kind }, Start { who: u8 }, End { who: u8 }, Die { who: u8 }, TenMinutes }
+
+@derive(Copy, Eq)
+priv enum Fact { Waits { who: u8 }, WaitsNot { who: u8 } }
+
+@derive(Copy, Eq)
+priv enum Law { Looks { who: u8 }, Ends { who: u8 }, TimePasses }
+
+@derive(Copy)
+priv struct Queue {}
+
+/// The clock stands so that an old waiter has waited ten minutes or more and any other a bit less.
+const MODEL_NOW: u64 = PATIENCE_NS + 100
+
+priv fn line_of(s: State) -> Vec<Ticket> {
+    let out: Vec<Ticket> = []
+    for i in 0..s.waiting.len() {
+        out.push(waits(if s.waiting[i].old { i } else { 101 + i }, s.waiting[i].kind))
+    }
+    for j in s.running { out.push(runs(50 + j.who.to_u64(), j.kind)) }
+    out
+}
+
+/// Which waiter the real rule lets start.
+priv fn chosen(s: State) -> Option<u8> {
+    let line = line_of(s)
+    let .Some(id) = next(line, MODEL_NOW) else { return .None }
+    for i in 0..s.waiting.len() {
+        if line[i].arrived == id { return .Some(s.waiting[i].who) }
+    }
+    .None
+}
+
+priv fn index_of(jobs: Vec<Job>, who: u8) -> Option<u64> {
+    for i in 0..jobs.len() { if jobs[i].who == who { return .Some(i) } }
+    .None
+}
+
+priv fn not_ci(s: State) -> u64 {
+    let n: u64 = 0
+    for j in s.running { if j.kind != .Ci { n += 1 } }
+    n
+}
+
+priv fn step(s: State, a: Act) -> Option<State> {
+    let n = s.clone()
+    match a {
+        .Arrive { who, kind } => {
+            if index_of(s.waiting, who) is .Some(_) || index_of(s.running, who) is .Some(_) { return .None }
+            n.waiting.push(Job { who, kind })
+        },
+        .Start { who } => {
+            if chosen(s) != .Some(who) { return .None }
+            let .Some(i) = index_of(s.waiting, who) else { return .None }
+            n.running.push(Job { who, kind: s.waiting[i].kind })
+            n.running.sort_by { x, y => x.who.cmp(y.who) }
+            let _ = try n.waiting.remove(i)
+        },
+        .End { who } => {
+            let .Some(i) = index_of(s.running, who) else { return .None }
+            let _ = try n.running.remove(i)
+        },
+        .Die { who } => {
+            let .Some(i) = index_of(s.waiting, who) else { return .None }
+            let _ = try n.waiting.remove(i)
+        },
+        .TenMinutes => {
+            for i in 0..s.waiting.len() {
+                if !s.waiting[i].old {
+                    n.waiting[i].old = true
+                    return .Some(n)
+                }
+            }
+            return .None
+        },
+    }
+    .Some(n)
+}
+
+impl verify.Model<State, Act> for Queue {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(State { waiting: [], running: [] }) }
+    fn actions(_m: Self, s: State, mut out: Vec<Act>) {
+        // `verify` drops the ones `step` refuses.
+        out.push(.TenMinutes)
+        for who in 0..COMMANDS {
+            for kind in [Kind.Merge, Kind.Check, Kind.Other, Kind.Ci] { out.push(.Arrive { who, kind }) }
+            out.push(.Start { who })
+            out.push(.End { who })
+            out.push(.Die { who })
+        }
+    }
+    fn step(_m: Self, s: State, a: Act) -> Option<State> { step(s, a) }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.running.len() > 2 { broken.push(verify.FailureId.invariant("state", .Custom("more than 2 running"))) }
+        if not_ci(s) > 1 { broken.push(verify.FailureId.invariant("state", .Custom("more than 1 not ci running"))) }
+        if s.running.len() < 2 && chosen(s) is .None {
+            for j in s.waiting {
+                if j.kind == .Ci || not_ci(s) == 0 {
+                    broken.push(verify.FailureId.invariant("state", .Custom("a free place and nobody may start")))
+                    return
+                }
+            }
+        }
+    }
+}
+
+impl verify.Temporal<State, Act, Fact, Law> for Queue {
+    fn holds(_m: Self, p: Fact, s: State) -> bool {
+        match p {
+            .Waits { who } => index_of(s.waiting, who) is .Some(_),
+            .WaitsNot { who } => index_of(s.waiting, who) is .None,
+        }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> {
+        match a {
+            .Start { who } => .Some(.Looks { who }),
+            .End { who } => .Some(.Ends { who }),
+            .TenMinutes => .Some(.TimePasses),
+            .Arrive { .. } | .Die { .. } => .None,
+        }
+    }
+    fn law_bit(_m: Self, law: Law) -> u8 {
+        match law { .TimePasses => 0, .Looks { who } => 1 + who, .Ends { who } => 1 + COMMANDS + who }
+    }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Fact>>, mut fair: Vec<verify.Fairness<Law>>) {
+        fair.push(.Weak { law: .TimePasses })
+        for who in 0..COMMANDS {
+            props.push(.LeadsTo { trigger: .Waits { who }, response: .WaitsNot { who } })
+            fair.push(.Weak { law: .Looks { who } })
+            fair.push(.Weak { law: .Ends { who } })
+        }
+    }
+}
+
+impl verify.Named<Act> for Queue {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Arrive { who, kind } => "$who arrives as ${kind.word()}",
+            .Start { who } => "$who starts",
+            .End { who } => "$who ends",
+            .Die { who } => "$who dies waiting",
+            .TenMinutes => "the longest waiter not yet old has waited ten minutes",
+        }
+    }
+}
+
+impl verify.Statechart for State {
+    fn chart_nodes() -> Vec<verify.ChartNode> { [] }
+    fn chart_id(s: Self) -> str {
+        let out: str = "waiting["
+        for j in s.waiting { out.push("${j.who}:${j.kind.word()}${if j.old { "(old)" } else { "" }} ") }
+        out.push("] running[")
+        for j in s.running { out.push("${j.who}:${j.kind.word()} ") }
+        out.push("]")
+        out
+    }
+}
+
+test "every state four commands can reach keeps the rule, and every waiter gets its turn or dies" {
+    let sp = verify.spec<Queue, State, Act>(Queue {})
+    let found = sp.try_explore(.{ name: "queue", deadlock: true })
+    if !(found.verdict is .Proved { .. }) { std.test.fail_msg(sp.format_proof("queue", found.verdict, .None)) }
+    let turns = sp.try_liveness(found.space, .{ name: "queue" })
+    if !(turns is .Proved { .. }) { std.test.fail_msg(sp.format_proof("queue", turns, .None)) }
+}

@@ -1,0 +1,65 @@
+/// The rule: who may start now. It sees only tickets and the time.
+namespace turn
+
+/// What `TURN` calls a command. `Terminal` is one typed in a terminal, which takes no place.
+@derive(Copy, Eq, Hash)
+pub enum Kind { Merge, Check, Other, Ci, Terminal }
+
+/// The word for `k` in `TURN`, tickets and `log`.
+pub fn Kind.word(k: Kind) -> str {
+    match k { .Merge => "merge", .Check => "check", .Other => "other", .Ci => "ci", .Terminal => "terminal" }
+}
+
+/// The kind that `word` names.
+pub fn Kind.named(word: str) -> Option<Kind> {
+    for k in [Kind.Merge, Kind.Check, Kind.Other, Kind.Ci, Kind.Terminal] {
+        if k.word() == word { return .Some(k) }
+    }
+    .None
+}
+
+/// One command in the queue. No two have the same `arrived`, so it also names the ticket.
+pub struct Ticket {
+    pub arrived: u64
+    pub kind: Kind
+    pub running: bool
+    pub command: str = ""
+}
+
+/// After waiting this long a command goes ahead of all ranks.
+pub const PATIENCE_NS: u64 = 600_000_000_000
+
+/// Nanoseconds since `t` arrived: 0 when that is still ahead, as for the second of two that arrive at once.
+pub fn Ticket.age(t: Ticket, now: u64) -> u64 { now.saturating_sub(t.arrived) }
+
+priv fn rank(t: Ticket, now: u64) -> u64 {
+    if t.age(now) >= PATIENCE_NS { return 0 }
+    match t.kind { .Merge => 1, .Check => 2, _ => 3 }
+}
+
+/// Whether waiter `a` goes ahead of waiter `b`.
+pub fn before(a: Ticket, b: Ticket, now: u64) -> bool {
+    let x = rank(a, now)
+    let y = rank(b, now)
+    x < y || (x == y && a.arrived < b.arrived)
+}
+
+/// The waiter that may start now: two places, at most one of them for a command that is not ci.
+pub fn next(tickets: Vec<Ticket>, now: u64) -> Option<u64> {
+    let running: u64 = 0
+    let not_ci: u64 = 0
+    for t in tickets {
+        if t.running && t.kind != .Terminal {
+            running += 1
+            if t.kind != .Ci { not_ci += 1 }
+        }
+    }
+    if running >= 2 { return .None }
+    let first: Option<u64> = .None
+    for i in 0..tickets.len() {
+        if tickets[i].running || (not_ci >= 1 && tickets[i].kind != .Ci) { continue }
+        if first is .Some(f) && !before(tickets[i], tickets[f], now) { continue }
+        first = .Some(i)
+    }
+    if first is .Some(f) { .Some(tickets[f].arrived) } else { .None }
+}

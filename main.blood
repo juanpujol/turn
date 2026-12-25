@@ -1,0 +1,122 @@
+/// `turn <command>` waits for its turn and runs the command; `turn status` shows the queue.
+namespace turn
+
+const USAGE: str = "turn <command>   wait for a place, then run the command\nturn status      what runs and what waits"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Mac } {
+        let args = std.os.args()
+        if args.is_empty() {
+            say(USAGE)
+            return 2
+        }
+        if args.len() == 1 && args[0] == "status" { return show_status() }
+        let above = parents()
+        // Inside a job: waiting for a place that this same job holds would never end.
+        if above.contains("turn") { return run(args) }
+        let dir = folder()
+        let from = std.text.join(above, " < ")
+        let place: Option<Place> = try { .Some(wait_turn(dir, args, from)?) } catch {
+            e => {
+                warn("running without a place, the queue is broken", e)
+                .None
+            }
+        }
+        let started = std.sys.Clock.now()
+        let code = run(args)
+        if move place is .Some(p) {
+            p.finish(dir, started, code, from) catch { e => warn("no line in log", e) }
+        }
+        code
+    }
+}
+
+/// One write to stderr. Nobody reading it must not stop the command.
+priv fn say(line: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n")
+}
+
+/// One line, also when a path in `e` has more.
+priv fn warn(what: str, e: std.sys.IoError) needs { std.sys.Stdio } {
+    let why = "$e".replace("\n", " ")
+    say("turn: $what: $why")
+}
+
+priv fn show_status() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Mac } {
+    try {
+        std.sys.Stdio.write_out(status(folder())?)?
+        0
+    } catch {
+        e => {
+            say("turn: $e")
+            1
+        }
+    }
+}
+
+/// Returns once the command may start.
+priv fn wait_turn(dir: str, args: Vec<str>, from: str) -> Place
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    // Without its folder, which could hold a space and so end up as the program's name.
+    let words = args.clone()
+    words[0] = std.path.file_name(args[0]) ?? "?"
+    let command = std.text.join(words, " ")
+    if std.sys.Stdio.is_tty(0) { return enter(dir, .Terminal, command, from)? }
+    let kind = match Kind.named(std.sys.Env.var("TURN") ?? "") {
+        .Some(.Terminal) | .None => Kind.Other,
+        .Some(k) => k,
+    }
+    let place = enter(dir, kind, command, "")?
+    errdefer place.leave()
+    let told: Option<u64> = .None
+    while look(dir, place)? is .Wait { ahead, running } {
+        if told != .Some(ahead) {
+            say("turn: waiting, $ahead ahead, running: $running")
+            told = .Some(ahead)
+        }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    place
+}
+
+/// Runs the command with everything inherited and returns its exit code.
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    let command = std.sys.command(args[0])
+    for i in 1..args.len() { std.sys.arg(mut command, args[i]) }
+    let end = try { run_to_end(command)? } catch {
+        std.sys.IoError { kind, .. } => {
+            say("turn: ${args[0]}: $kind")
+            return if kind is .NotFound { 127 } else { 126 }
+        }
+    }
+    match end {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        .Unknown => {
+            say("turn: ${args[0]}: its exit code is lost")
+            1
+        }
+    }
+}
+
+priv fn run_to_end(command: std.sys.Command) -> std.sys.Exit
+    needs { std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    // Held back so that `turn` outlives the command. Ctrl+C and Ctrl+\ reach the command from the
+    // terminal itself; passing them on would make them count twice.
+    let signals = std.sys.Signals.open([.Int, .Quit, .Term, .Hup])?
+    defer { let _ = try signals.close(); }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false,
+    })?
+    let pid = child.pid().to_u64()
+    let _ = try {
+        while child.wait_within(20_000_000)? is .None {
+            match std.sys.Signals.try_recv(signals)? {
+                .Some(.Term) => { let _ = try std.sys.Process.kill(pid, 15); }
+                .Some(.Hup) => { let _ = try std.sys.Process.kill(pid, 1); }
+                _ => {}
+            }
+        }
+    }
+    child.close_exit()?
+}

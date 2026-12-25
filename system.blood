@@ -1,0 +1,77 @@
+/// What differs between Linux and macOS: a user's own runtime folder, and the parents of a process.
+namespace turn
+
+pub extern service Mac {
+    @target(os: "macos")
+    fn confstr(name: i32, @ptr mut into: [u8], size: u64) -> u64 = "confstr";
+    @target(os: "macos")
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut into: [u8]) -> i32 = "proc_pidinfo";
+}
+
+/// `_CS_DARWIN_USER_TEMP_DIR`: the user's own folder. TMPDIR would do, but tools change it.
+const USER_TEMP_DIR: i32 = 65537
+/// `PROC_PIDT_SHORTBSDINFO`, which also answers for processes of other users.
+const SHORT_INFO: i32 = 13
+
+/// What the system tells of one process. All empty when it is gone.
+struct Process { parent: str = "", name: str = "" }
+
+/// The queue folder, or "" when the system does not say which is the user's own.
+pub fn folder() -> str needs { std.sys.Fs, std.sys.Env, Mac } {
+    let base = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? user_folder()
+    if base.is_empty() { "" } else { "$base/turn" }
+}
+
+priv fn user_folder() -> str needs { std.sys.Fs, Mac } {
+    if std.os.target() is .MacOs {
+        let path: [u8; 1024] = [0; 1024]
+        // The size it needs, 0 when it fails.
+        let size = Mac.confstr(USER_TEMP_DIR, mut path, 1024)
+        return if size > 0 && size <= 1024 { text(path) } else { "" }
+    }
+    "/run/user/${field(status_of("self"), "Uid:")}"
+}
+
+/// The names of all parent processes, nearest first.
+pub fn parents() -> Vec<str> needs { std.sys.Fs, std.sys.Process, Mac } {
+    let names: Vec<str> = []
+    let p = process("self")
+    while p.parent != "" && p.parent != "0" {
+        p = process(p.parent)
+        names.push(p.name.clone())
+    }
+    names
+}
+
+/// `pid` can be "self": on Linux /proc can belong to an outer namespace, where our own number is another process.
+priv fn process(pid: str) -> Process needs { std.sys.Fs, std.sys.Process, Mac } {
+    if std.os.target() is .MacOs {
+        // `struct proc_bsdshortinfo`: the parent is the second u32, the name is in bytes 16 to 32.
+        let info: [u8; 64] = [0; 64]
+        let number = std.num.parse_i64(pid) ?? std.sys.Process.pid().to_i64()
+        if Mac.proc_pidinfo(number.to_i32(), SHORT_INFO, 0, mut info) != 64 { return Process {} }
+        let parent = info[4].to_u64() | info[5].to_u64() << 8 | info[6].to_u64() << 16 | info[7].to_u64() << 24
+        return Process { parent: "$parent", name: text(info[16..32]).replace("\n", " ") }
+    }
+    let status = status_of(pid)
+    Process { parent: field(status, "PPid:"), name: field(status, "Name:") }
+}
+
+/// The bytes before the first zero.
+priv fn text(bytes: [u8]) -> str {
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != 0 { end += 1 }
+    std.text.from_utf8_lossy(bytes[..end])
+}
+
+priv fn status_of(pid: str) -> str needs { std.sys.Fs } {
+    std.text.from_utf8_lossy(std.sys.Fs.read("/proc/$pid/status") catch { _ => return "" })
+}
+
+/// The first value of `label` in /proc/PID/status, or "" when there is none.
+priv fn field(status: str, label: str) -> str {
+    for line in status.lines() {
+        if line.starts_with(label) { return line[label.len()..].trim().split("\t")[0].clone() }
+    }
+    ""
+}

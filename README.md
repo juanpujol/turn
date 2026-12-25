@@ -1,0 +1,83 @@
+# turn
+
+Wait your turn: one queue for the heavy commands on a computer.
+
+`turn <command>` waits until there is room, runs the command untouched, and frees its place. `turn status` shows what runs and what waits.
+
+## Why
+
+Coding agents, scripts and people start tests, type checks and builds on the same computer. When many run at once, each one gets slower, and tests fail on their time limits although nothing is wrong with them.
+
+Eight equal jobs, each using every core of a 10-core laptop:
+
+| | All at once | With `turn` |
+|---|---|---|
+| One job runs | 10.8 s | 1.4 s |
+| Jobs that miss a 5 s limit | 8 of 8 | 0 of 8 |
+| Average time until a job is done | 10.8 s | 7.0 s |
+| Whole batch | 10.8 s | 12.6 s |
+
+So `turn` does not make the whole batch faster: a waiting command looks for a free place four times a second. It makes each job run at full speed and keeps time limits meaningful. When nothing waits, it adds about 2 ms to a command.
+
+## Use
+
+```sh
+TURN=check turn pnpm typecheck
+turn status
+```
+
+`TURN` is the rank: `merge` goes first, then `check`, then everything else. `ci` ranks with everything else, but may use the second place. After 10 minutes of waiting a command goes ahead of all ranks. Commands whose input is a terminal, and commands inside a job, run at once.
+
+A missing command returns 127, one that cannot start 126, and death by a signal 128 + the signal.
+
+## Queue folder
+
+`$XDG_RUNTIME_DIR/turn`. Without that variable: `/run/user/<uid>/turn` on Linux, and `turn` in the folder that `getconf DARWIN_USER_TEMP_DIR` prints on macOS. Commands share a queue only when they use the same folder.
+
+## Log
+
+`log` in the queue folder gets one line per command when it ends. The time is when it arrived; it began to run after the seconds it waited.
+
+```
+2026-12-25T15:44:25Z check bun waited 12s ran 48s exit 0
+2026-12-25T15:44:31Z terminal pnpm waited 0s ran 3s exit 1: zsh < kitty
+2026-12-25T15:45:02Z other git stopped waiting within 75s
+2026-12-25T15:46:10Z other bun ended unseen within 90s
+```
+
+- After a `terminal` command that ended normally come its parent programs.
+- The last two are for a `turn` that was killed or found the queue broken, so nobody told the queue how it ended. The next `turn` that looks writes them, and the time is the most it can have been. Its command may still be running.
+- The log is for measuring, not for keeping books: a line that cannot be written is lost.
+- Commands inside a job and commands that ran without a place get no line of their own.
+
+## Build and test
+
+Runs on Linux, and on macOS 15 or newer with Apple silicon. Needs Blood 0.0.23 and Clang; `prove.sh` also needs Perl and `timeout`.
+
+```sh
+blood pkg fetch
+blood test
+blood build turn.main -o ./turn
+./prove.sh
+```
+
+- `blood test` checks the queue on a fake clock and file system, and the rule in every state that four commands of any rank can reach: at most 2 running, at most 1 of them not `ci`, somebody may start whenever a waiter could use a free place, and every waiter gets its turn or dies. That last one assumes that jobs end, waiters keep asking and time passes. The proof covers the rule in `next.blood`, not the files, locks and processes around it. The order of ranks is tested by example, not proved.
+- `prove.sh` checks those with real processes.
+
+## Limits
+
+- Arguments and variables that are not valid UTF-8 reach the command damaged. This comes from Blood.
+- A waiter that is paused (`kill -STOP`) keeps its turn, so others can wait behind it.
+- Someone who deletes the queue folder, or deletes or damages a ticket, while its command runs makes the queue forget that command, so too many can run until it ends.
+- A command in a container, or in a sandbox that hides its parent processes, cannot see a `turn` outside it. Put `turn` inside only, or the inner one waits for the outer one.
+- The queue folder must be a real folder without any permissions for group and others; access lists are not checked. Otherwise `turn` warns and runs without a place. `turn` makes it right by itself; make it with mode 0700 if something else has to make it first.
+- A TERM or HUP sent to the whole process group can reach the command twice: once directly and once through `turn`.
+- On Linux, if the caller ignores SIGCHLD, the command's exit code is lost: `turn` says so and returns 1.
+- With a file size limit (`ulimit -f`) that a ticket or `log` would pass, the system stops `turn`: before its command starts, or after it and then the exit code is lost.
+- `log` is never shortened. The system empties its folder at times, on Linux at logout or restart.
+
+## License
+
+[MIT](LICENSE).
+
+Written in [Blood](https://github.com/anomalyco/blood). See [PLAN.md](PLAN.md) for the design.

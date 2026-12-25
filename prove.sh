@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# Proves the built ./turn with real processes, in a queue folder of its own. Light commands only.
+# Usage: blood build turn.main -o ./turn && ./prove.sh [part]
+self=$(realpath "$0")
+turn=$(dirname "$self")/turn
+[[ -x $turn ]] || { echo "build ./turn first"; exit 1; }
+unset TURN
+exec </dev/null
+
+check() { # name, got, want
+    if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; fi
+}
+lines() { cat "$@" | wc -l | xargs; }
+now() { perl -MTime::HiRes=time -e 'printf "%d", time * 1e6'; }
+in_terminal() { # Runs the shell line $1 in a new terminal.
+    if [[ $(uname) == Darwin ]]; then script -q /dev/null sh -c "trap : INT; $1; exit \$?"; else script -qec "$1" /dev/null; fi
+}
+sees() { # Waits up to 5 seconds for a line in `turn status`.
+    for _ in {1..100}; do "$turn" status 2>&1 | grep -q "$1" && return; sleep 0.05; done
+    echo "FAIL  never saw '$1' in turn status"
+}
+hold() { # Takes the place for commands that are not ci. Sets $holder.
+    "$turn" sleep 30 2>held & holder=$!
+    sees "running other.*sleep 30"
+}
+free() { kill "$holder"; wait "$holder"; }
+
+crowd() {
+    for i in {1..40}; do
+        kinds=(ci check ci merge ci other ci junk)
+        TURN=${kinds[i % 8]} "$turn" sh -c 'echo "+ $TURN" >>marks; sleep 0.05; echo "- $TURN" >>marks' 2>/dev/null &
+    done
+    wait
+    check "40 at once: started, most running, most not ci, left running" "$(awk '
+        { d = $1 == "+" ? 1 : -1; n += d; if ($2 != "ci") m += d; s += d > 0 }
+        n > most { most = n } m > most_m { most_m = m }
+        END { print s, most, most_m, n }' marks)" "40 2 1 0"
+    check "40 lines in log, all with an end" "$(grep -cE '^[0-9TZ:-]{20} (ci|check|merge|other) sh waited [0-9]+s ran [0-9]+s exit 0$' turn/log) $(lines turn/log)" "40 40"
+    check "no tickets left" "$(ls turn)" log
+    check "the folder is private" "$(ls -ld turn | cut -c1-10)" drwx------
+}
+
+killed() {
+    hold
+    "$turn" sh -c 'echo first >>ran' 2>/dev/null & first=$!
+    sees "waiting.*first"
+    "$turn" sh -c 'echo second >>ran' 2>/dev/null & second=$!
+    sees "waiting.*1 ahead.*second"
+    kill -9 "$first"
+    wait "$first" 2>/dev/null
+    sees "waiting.*0 ahead.*second"
+    child=$(pgrep -P "$holder")
+    kill -9 "$holder"
+    wait "$holder" 2>/dev/null
+    wait "$second"
+    check "holder and first waiter killed: only the second waiter runs" "$(cat ran)" second
+    check "the killed holder's command runs on" "$(basename "$(ps -o comm= -p "$child")")" sleep
+    kill "$child"
+    check "log says who ended unseen and who stopped waiting" "$(cut -d' ' -f2- turn/log | sed -E 's/[0-9]+s/Ns/g' | sort)" "other sh stopped waiting within Ns
+other sh waited Ns ran Ns exit 0
+other sleep ended unseen within Ns"
+}
+
+keys() { # Types Ctrl+C after half a second into a real terminal that runs $1.
+    { sleep 0.5; printf '\003'; sleep 0.7; } | in_terminal "$1"
+}
+terminal() {
+    cat >counts <<'S'
+trap 'n=$((n+1))' INT
+test -t 0 && test -t 1 && echo tty
+for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.1; done
+echo "ints=$n"
+exit 9
+S
+    out=$(keys "$turn sh counts"); code=$?
+    check "Ctrl+C while running: exit code, one signal" "$code $(tr -cd 'a-z0-9=' <<<"$out")" "9 ttyints=1"
+    keys "$turn sleep 5" >/dev/null
+    check "Ctrl+C ends a command that does not catch it" $? 130
+    hold
+    out=$(keys "$turn echo ran </dev/null"); code=$?
+    check "Ctrl+C while waiting: exit code, command not run" "$code $(grep -c '^ran' <<<"$out")" "130 0"
+    check "Ctrl+C while waiting: ticket gone" "$("$turn" status | grep -c waiting)" 0
+    { sleep 1; } | in_terminal "$turn sleep 0.7" >/dev/null &
+    sees "running terminal.*sleep 0.7 (.*script"
+    free
+    wait
+    check "a terminal command is in log with its parents" "$(grep -c 'terminal [a-z]* waited 0s ran [0-9]*s exit [0-9]*: .*script' turn/log)" 3
+}
+
+messages() {
+    hold
+    TURN=terminal "$turn" sleep 0.1 2>told & waiter=$!
+    sees "waiting other, .* 0 ahead: sleep 0.1"
+    sleep 0.6
+    TURN=merge "$turn" sleep 1 2>/dev/null &
+    sees "waiting other, .* 1 ahead: sleep 0.1"
+    sleep 0.3
+    free
+    wait "$waiter"
+    check "a waiter hears of each change once" "$(cat told)" "turn: waiting, 0 ahead, running: sleep
+turn: waiting, 1 ahead, running: sleep
+turn: waiting, 0 ahead, running: sleep"
+    wait
+}
+
+nested() {
+    out=$(timeout 5 "$turn" sh -c "$turn echo in; $turn sh -c '$turn echo deep'; env -i $turn echo clean" 2>&1)
+    check "nested, twice nested and through env -i run at once" "$out" $'in\ndeep\nclean'
+    logged=1
+    if unshare -Urpf true 2>/dev/null; then # A sandbox with process numbers of its own, but the outer /proc.
+        out=$("$turn" unshare -Urpf timeout 5 "$turn" echo in 2>&1)
+        check "nested in a sandbox runs at once" "$out" in
+        logged=2
+    fi
+    check "nested ones take no ticket" "$(lines turn/log)" $logged
+}
+
+warns() { # Runs a command that must run once, keep its exit code and add one warning line.
+    out=$("$turn" sh -c 'echo ran; exit 3' 2>err); code=$?
+    check "$1: runs once with one warning" "$out $code $(grep -c 'without a place' err) $(lines err)" "ran 3 1 1"
+}
+broken() {
+    XDG_RUNTIME_DIR=$PWD/none warns "no runtime folder"
+    XDG_RUNTIME_DIR=$PWD/$'two\nlines' warns "a line break in the folder's name"
+    echo >turn
+    warns "a file in its place"
+    rm turn
+    "$turn" true
+    chmod 500 turn
+    warns "folder not writable"
+    chmod 755 turn
+    warns "a folder others can read"
+    chmod 700 turn
+    mv turn real
+    ln -s real turn
+    warns "a link in its place"
+    rm turn
+    mv real turn
+    rm turn/log
+    mkfifo turn/log
+    out=$("$turn" sh -c 'echo ran; exit 3' 2>err); code=$?
+    check "log is a pipe that nobody reads: runs once, warns once" "$out $code $(grep -c 'no line in log' err) $(lines err)" "ran 3 1 1"
+    rm turn/log
+    echo junk >turn/12
+    mkfifo turn/13
+    mkdir turn/14
+    check "junk tickets are ignored" "$("$turn" echo ran 2>&1)" ran
+    rm -r turn/1[34]
+    hold
+    ticket=$(grep -l "sleep 30" turn/[0-9]*)
+    chmod 0 "$ticket"
+    warns "a running ticket that cannot be read"
+    chmod 600 "$ticket"
+    "$turn" sh -c 'echo ran >>ran' 2>err &
+    sees "waiting.*echo ran"
+    rm -rf turn
+    wait $!
+    check "folder deleted while waiting: runs once, warns once" "$(cat ran) $(grep -c 'without a place' err)" "ran 1"
+    free
+    check "folder deleted while running: one warning at the end" "$(grep -c 'no line in log' held) $(lines held)" "1 1"
+}
+busy() {
+    "$turn" true
+    perl -e 'open F, "+<", shift; flock F, 2; sleep 3' turn/.queue.lock &
+    sleep 0.2
+    start=$(now)
+    warns "lock held by someone else"
+    check "it waits 2 seconds for the lock" $((($(now) - start) / 1000000)) 2
+    wait
+}
+
+order() {
+    hold
+    for kind in other check merge ci junk; do
+        TURN=$kind "$turn" sh -c 'echo $TURN >>ran' 2>/dev/null &
+        [[ $kind == ci ]] && wait $! || sees "waiting.*echo" && sleep 0.1
+    done
+    free
+    wait
+    check "ci goes beside, then merge, check, first come" "$(xargs <ran)" "ci merge check other junk"
+}
+
+codes() {
+    "$turn" sh -c 'exit 7'; check "exit code" $? 7
+    "$turn" sh -c 'kill -9 $$'; check "killed by a signal" $? 137
+    out=$("$turn" no-such-command 2>&1); check "missing command" "$? $out" "127 turn: no-such-command: No such file or directory"
+    out=$("$turn" /etc/passwd 2>&1); check "not a program" "$? $out" "126 turn: /etc/passwd: Permission denied"
+    check "exit codes in log" "$(grep -oE '[^ ]+ waited .*' turn/log | sed -E 's/ waited.*exit//' | xargs)" "sh 7 sh 137 no-such-command 127 passwd 126"
+    mkdir "secret folder"; ln -s /usr/bin/true "secret folder/fine"; "$turn" "secret folder/fine" secret
+    check "log has the program's name only" "$(tail -1 turn/log | cut -d' ' -f3) $(grep -c secret turn/log)" "fine 0"
+    out=$("$turn" 2>&1); check "turn alone: usage" "$? $(lines <<<"$out")" "2 2"
+    check "stdin and bytes" "$(printf 'a\xffb' | "$turn" cat | od -An -tx1 | xargs)" "61 ff 62"
+    check "same environment" "$(env -u _ "$turn" env | grep -v ^_=)" "$(env -u _ env | grep -v ^_=)"
+    for signal in TERM HUP; do
+        rm -f up
+        "$turn" sh -c "trap 'exit 5' $signal; echo >up; for i in 1 2 3 4 5 6 7 8 9; do sleep 0.2; done" &
+        until [[ -e up ]]; do sleep 0.05; done
+        kill -$signal $!
+        wait $!
+        check "$signal reaches the command" $? 5
+    done
+}
+
+added() {
+    perl -MTime::HiRes=time -e '
+        for (1 .. 150) {
+            for my $how ("bare", "turn") {
+                my @run = $how eq "turn" ? ($ARGV[0], "/usr/bin/true") : "/usr/bin/true";
+                my $start = time;
+                system { $run[0] } @run;
+                push @{ $ms{$how} }, (time - $start) * 1000;
+            }
+        }
+        for my $how ("bare", "turn") {
+            my @t = sort { $a <=> $b } @{ $ms{$how} };
+            printf "time  %s: median %.2f ms, 95th percentile %.2f ms\n", $how, $t[75], $t[142];
+        }' "$turn"
+}
+
+parts=(crowd killed terminal messages nested broken busy order codes)
+top=$(mktemp -d) && cd "$top" || exit 1
+trap 'chmod -R u+w "$top"; rm -rf "$top"' EXIT
+if [[ $1 ]]; then # One part, in the fresh folder.
+    [[ " ${parts[*]} added " == *" $1 "* ]] || { echo "parts: ${parts[*]} added"; exit 2; }
+    export XDG_RUNTIME_DIR=$top
+    "$1"
+    exit 0
+fi
+part() { # Runs one part for 15 seconds at most.
+    # Bash starts background jobs with Ctrl+C ignored; perl undoes that.
+    TMPDIR=$top perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV' timeout -k 2 15 "$self" "$1" >"$top/$1.out" 2>&1 || echo "FAIL  $1 did not end" >>"$top/$1.out"
+}
+for p in "${parts[@]}"; do part "$p" & done
+wait
+part added
+cat "$top"/*.out
+oks=$(cat "$top"/*.out | grep -c '^ok ')
+fails=$(cat "$top"/*.out | grep -cvE '^(ok|time) ')
+echo "$oks ok, $fails lines that are not ok, ${SECONDS}s"
+((fails == 0))
