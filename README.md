@@ -2,6 +2,36 @@
 
 Wait your turn: one queue for the heavy commands on a computer.
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/juanpujol/turn/main/install.sh | sh
+```
+
+This puts one small program in `~/.local/bin`. It needs nothing else, no password and no background service. It runs on any 64-bit Intel or AMD Linux, and on macOS 15 or newer with Apple silicon.
+
+Then put `turn` in front of a heavy command:
+
+```sh
+turn npm test
+turn status
+```
+
+To update, run the first line again. To remove it, delete `~/.local/bin/turn`.
+
+### Or let your agent do it
+
+Paste this into your coding agent:
+
+```text
+Install turn on this computer and set it up for my coding agents.
+Follow https://raw.githubusercontent.com/juanpujol/turn/main/SETUP.md and tell me what you changed.
+```
+
+It installs the program, checks that it works, and tells your agents to use it for heavy commands. [SETUP.md](SETUP.md) is what it will follow.
+
+## What it does
+
 ![Eight jobs at once all miss a time limit. Through turn they run one after the other and none does.](film/turn.gif)
 
 `turn <command>` waits until there is room, runs the command untouched, and frees its place. `turn status` shows what runs and what waits.
@@ -52,9 +82,9 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 - The log is for measuring, not for keeping books: a line that cannot be written is lost.
 - Commands inside a job and commands that ran without a place get no line of their own.
 
-## Build and test
+## Build it yourself
 
-Runs on Linux, and on macOS 15 or newer with Apple silicon. Needs Blood 0.0.23 and Clang; `prove.sh` also needs Perl and `timeout`.
+Needs Blood 0.0.23 and Clang; `prove.sh` also needs Perl and `timeout`.
 
 ```sh
 blood pkg fetch
@@ -84,6 +114,6 @@ The film above is a Blood program too: `film/film.blood` draws every frame. `fil
 
 ## License
 
-[MIT](LICENSE). The letters in the film come from JetBrains Mono, under the [SIL Open Font License](film/OFL.txt).
+[MIT](LICENSE). The ready-made Linux program contains [musl](https://musl.libc.org), also under MIT. The letters in the film come from JetBrains Mono, under the [SIL Open Font License](film/OFL.txt).
 
 Written in [Blood](https://github.com/anomalyco/blood). See [PLAN.md](PLAN.md) for the design.
