@@ -164,6 +164,8 @@ priv fn Planet.begin(mut p: Planet, me: u64, placed: bool) -> bool {
     let kind = p.jobs[me].kind
     let from = p.jobs[me].held ?? now
     p.jobs[me].stage = .Running
+    // One who gave up its place lets the next one have it, who has to look first.
+    p.free = now
     p.jobs[me].placed = placed
     p.jobs[me].runs += 1
     p.jobs[me].began = now
@@ -481,7 +483,7 @@ priv fn made(seed: u64) -> Planet {
         let l = Life {
             kind: kinds[t.pick(9)]
             arrives: burst + t.pick(S)
-            alone: if t.pick(2) == 0 { MS + t.pick(800 * MS) } else { S + t.pick(10 * S) }
+            alone: if t.pick(2) == 0 { MS + t.pick(800 * MS) } else if t.pick(6) > 0 { S + t.pick(10 * S) } else { 20 * S + t.pick(20 * S) }
             want: if t.pick(2) == 0 { t.pick(THREAD) } else { t.pick(cores.have() * 5 / 4) }
         }
         // Early calls are the more interesting ones.
