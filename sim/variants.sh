@@ -32,7 +32,7 @@ variant "a place per 2 threads" next.blood 's|1 \+ threads / 8|1 + threads / 2|'
 variant "a third idle" next.blood 's/idle \* 2 >= all/idle * 3 >= all/'
 variant "a quarter idle" next.blood 's/idle \* 2 >= all/idle * 4 >= all/'
 variant "look every 100 ms" sim/compare.blood 's/LOOK: u64 = 250_/LOOK: u64 = 100_/'
-variant "look every 500 ms" sim/compare.blood 's/LOOK: u64 = 250_/LOOK: u64 = 500_/' next.blood 's/FRESH_NS: u64 = 500_/FRESH_NS: u64 = 750_/'
+variant "look every 500 ms" sim/compare.blood 's/LOOK: u64 = 250_/LOOK: u64 = 500_/'
 variant "1 second, per 4 threads" next.blood 's/QUIET_NS: u64 = 2_/QUIET_NS: u64 = 1_/' next.blood 's|1 \+ threads / 8|1 + threads / 4|'
 variant "v0.2.0" sim/compare.blood 's/next\(tickets, at, open\)/next(tickets, at)/'
 { git -C "$repo" show v0.2.0:next.blood; echo; echo 'fn places(threads: u64) -> u64 { threads }'; sed -n '/^\/\/\/ How long the processor must/,$p' "$repo/next.blood"; } >"$dir/next.blood"
@@ -48,12 +48,12 @@ wait
 table() { # TITLE SPEED LOG-OR-SEED
     printf '\n%s\n' "$1"
     {
-        echo "rule|slowdown|9 of 10|worst|waited, s|too full, s|small job 9 of 10|worst|commands"
+        echo "rule|slowdown|9 of 10|worst|waited, s|too full, s|small job (estimate)|worst|commands"
         for ((v = 0; v <= last; v++)); do echo "${variants[v]}|$(nice -n 19 "$top/$v/compare" $threads "$2" "$3")"; done
         [[ $3 == */log && $2 == 1 ]] && awk '
             $4 == "waited" && $6 == "ran" { w = $5 + 0; r = $7 + 0; if (!r) r = 0.05; n++; all += w; sum += s[n] = (w + r) / r }
             END { while (++i < n) for (j = i; j && s[j] > s[j + 1]; j--) { t = s[j]; s[j] = s[j + 1]; s[j + 1] = t }
-                  printf "what the log says|%.1f|%.1f|%.1f|%d|-|-|-|%d\n", sum / n, s[int(n * 0.9)], s[n], all, n }' "$3"
+                  printf "what the log says|%.1f|%.1f|%.1f|%d|-|-|-|%d\n", sum / n, s[n - int(n / 10)], s[n], all, n }' "$3"
     } | column -t -s '|'
 }
 if [[ $log ]]; then

@@ -13,15 +13,17 @@ const S: u64 = 1_000_000_000
 
 /// Calls take a moment, so what a command does and what the others see of it is this far apart at most.
 const SLACK: u64 = 20 * MS
-/// A free place is taken within this time when nobody is paused, or within the second one when the
-/// numbers of the processor come late: who waits for them keeps the others from looking.
+/// The first place is taken within this time when it is free and nobody holds up the queue.
 const SOON: u64 = S
-const SLOWLY: u64 = 30 * S
+/// One more place is taken within this time when there is room and nothing goes wrong: two quiet
+/// seconds, which may begin up to two seconds late, and some looks.
+const ROOMY: u64 = 5 * S
 /// Longer than anything here lasts.
 const LAST: u64 = 100_000 * S
 const NEVER: u64 = std.u64.MAX
-/// Everything that uses the processor outside the queue.
+/// Everything that uses the processor outside the queue. It is never done: the weather starts it anew before.
 const OUTSIDE: u64 = std.u64.MAX
+const ENDLESS: u64 = 1000 * S
 
 @derive(Copy, Eq)
 priv enum Stage { Coming, Asking, Running, Ending, Over }
@@ -43,6 +45,7 @@ priv struct Life {
     stage: Stage = .Coming
     calls: u64 = 0
     dead: bool = false
+    /// Stopped, or waits for late numbers of the processor: others may have to wait for it.
     paused: bool = false
     placed: bool = false
     runs: u64 = 0
@@ -50,8 +53,11 @@ priv struct Life {
     /// Since when it was paused, if that was after its last sleep.
     held: Option<u64> = .None
     files: Vec<(i32, str)> = []
-    /// A call failed that it needs to have a place. Trouble with `room` or `log` is no reason to run without one.
+    /// A call failed that it needs, since its last sleep. Trouble with `room` or `log` is no reason to
+    /// run without a place.
     excused: bool = false
+    /// It could not delete `room`.
+    smudged: bool = false
 }
 
 /// What can go wrong in one world until `calm`.
@@ -69,25 +75,42 @@ priv struct Planet {
     past: Vec<(u64, u64)>
     /// When each thread goes on. The last one is the weather.
     wakes: Vec<u64>
-    /// What the clock shows more than the true time.
+    /// What the clocks show more than the true time.
     skew: u64 = 0
-    /// Until then `turn` cannot keep the two quiet seconds: the clock jumped, or `room` could not be deleted.
-    blurred: u64 = 0
+    wall: u64 = 0
+    /// Since when `turn` may be wrong about two quiet seconds, for five seconds or until the next
+    /// start: the clock jumped, or `room` could not be deleted.
+    blurred: Option<u64> = .None
     /// Right now: one in so many calls fails, all or only those about `room`; the processor's numbers are missing.
     failing: u64 = 0
     only_room: bool = false
     blind: bool = false
+    /// Something of that, or a jump of the clocks, can be going on.
+    rough: bool = true
     /// Since when a waiter could have had the first place.
     free: u64 = 0
+    /// Since when a waiter could have had one more place.
+    roomy: u64 = 0
+    /// A line for `log` could not be written.
+    unlogged: bool = false
     /// When commands in the queue started.
     starts: Vec<(u64, u64)> = []
     broken: str = ""
     story: str = ""
+    /// A fingerprint of every step: who went on when, and what each call to the disk gave.
+    steps: u64 = 0
 }
 
 priv fn Planet.now(p: Planet) -> u64 { p.cores.now }
 
 priv fn Planet.tell(mut p: Planet, what: str) { p.story.push("${p.now() / MS} ms: $what\n") }
+
+/// One more step. `what` names it.
+priv fn Planet.step(mut p: Planet, me: u64, what: str) {
+    let sum = p.steps ^ me ^ p.now()
+    for i in 0..what.len() { sum = (sum ^ what.byte(i).to_u64()).wrapping_mul(1_099_511_628_211) }
+    p.steps = sum.wrapping_mul(1_099_511_628_211)
+}
 
 /// A rule does not hold. The world ends: all are dead.
 priv fn Planet.breaks(mut p: Planet, what: str) {
@@ -107,10 +130,38 @@ priv fn Planet.forward(mut p: Planet, now: u64) {
     let asks = p.jobs.any({ j => j.stage == .Asking && !j.dead })
     let holds = p.jobs.any({ j => j.paused || (j.stage == .Running && j.placed && !j.dead && j.kind != .Terminal) })
     if !asks || holds { p.free = now }
-    if now - p.free > (if p.trouble.slow { SLOWLY } else { SOON }) { p.breaks("a free place, and nobody of those who wait takes it") }
+    if now - p.free > SOON { p.breaks("a free place, and nobody of those who wait takes it") }
     if now > LAST { p.breaks("it never ends") }
-    p.cores.forward(now)
+    if !p.has_room() { p.roomy = now }
+    if now - p.roomy > ROOMY { p.breaks("room for one more, and nobody of those who wait takes it") }
+    while p.cores.now < now {
+        let end = p.cores.ends()
+        p.cores.forward(std.num.min(now, end))
+        if end <= now { p.mark() }
+    }
 }
+
+/// Places are left for one who waits, and it is sure that nothing keeps it from taking one.
+priv fn Planet.has_room(p: Planet) -> bool {
+    if p.rough || p.cores.wanted() * 2 > p.cores.have() || p.jobs.any({ j => j.paused }) { return false }
+    let (all, not_ci) = p.running()
+    let places = p.places()
+    all < places && p.jobs.any({ j => j.stage == .Asking && !j.dead && (j.kind == .Ci || not_ci + 1 < places) })
+}
+
+/// How many commands have a place, and how many of them are not ci.
+priv fn Planet.running(p: Planet) -> (u64, u64) {
+    let all: u64 = 0
+    let not_ci: u64 = 0
+    for j in p.jobs {
+        if j.stage != .Running || !j.placed || j.dead || j.kind == .Terminal { continue }
+        all += 1
+        if j.kind != .Ci { not_ci += 1 }
+    }
+    (all, not_ci)
+}
+
+priv fn Planet.places(p: Planet) -> u64 { if p.cores.threads < 8 { 2 } else { 1 + p.cores.threads / 8 } }
 
 /// The use of the processor changes now.
 priv fn Planet.mark(mut p: Planet) { p.past.push((p.now(), p.cores.idle)) }
@@ -122,7 +173,7 @@ priv fn Planet.idle(p: Planet, at: u64) -> u64 {
     while i > 0 {
         i -= 1
         let (t, idle) = p.past[i]
-        if t <= at { return if last.0 == t { idle } else { idle + (last.1 - idle) / (last.0 - t) * (at - t) } }
+        if t <= at { return if last.0 < t + 1000 { idle } else { idle + (last.1 - idle) * ((at - t) / 1000) / ((last.0 - t) / 1000) } }
         last = (t, idle)
     }
     0
@@ -151,8 +202,8 @@ priv fn Planet.quiet(p: Planet, me: u64, to: u64) -> bool {
     }
     for (a, b) in tries {
         if a < after || b < from || b > to || b < a + two || b > a + four { continue }
-        // The system counts in hundredths of a second.
-        if (p.idle(b) - p.idle(a) + 40 * MS * THREAD) * 2 >= (b - a) * p.cores.have() { return true }
+        // The system counts in hundredths of a second, so three of them can be missing in the sum.
+        if (p.idle(b) - p.idle(a)) * 2 + 31 * MS >= (b - a) * p.cores.threads { return true }
     }
     false
 }
@@ -166,30 +217,24 @@ priv fn Planet.begin(mut p: Planet, me: u64, placed: bool) -> bool {
     p.jobs[me].stage = .Running
     // One who gave up its place lets the next one have it, who has to look first.
     p.free = now
+    p.roomy = now
     p.jobs[me].placed = placed
     p.jobs[me].runs += 1
     p.jobs[me].began = now
     p.tell("$me (${kind.word()}) starts${if placed { "" } else { ", without a place" }}")
     if p.jobs[me].runs > 1 { p.breaks("$me runs twice") }
-    let t = p.trouble
-    if !placed && !p.jobs[me].excused && !t.pauses && !t.slow && !t.jumps { p.breaks("$me runs without a place for no reason") }
+    if !placed && !p.jobs[me].excused { p.breaks("$me runs without a place for no reason") }
     if placed && kind != .Terminal {
-        let others: u64 = 0
-        let before: u64 = 0
-        let not_ci: u64 = if kind == .Ci { 0 } else { 1 }
-        for i in 0..p.jobs.len() {
-            let j = p.jobs[i]
-            if i == me || j.stage != .Running || !j.placed || j.dead || j.kind == .Terminal { continue }
-            others += 1
-            if j.began <= from { before += 1 }
-            if j.kind != .Ci { not_ci += 1 }
-        }
-        let places = if p.cores.threads < 8 { 2 } else { 1 + p.cores.threads / 8 }
-        if others >= places { p.breaks("$me is one more than there are places") }
-        if not_ci >= places { p.breaks("$me takes the place that is for ci") }
+        let (all, not_ci) = p.running()
         // Who is paused between the answer and the start got the answer before the pause.
-        if before > 0 && now >= p.blurred && !p.quiet(me, from) && !p.quiet(me, now) { p.breaks("$me starts beside $others without two quiet seconds") }
+        let before = p.jobs.count({ j => j.stage == .Running && j.placed && !j.dead && j.kind != .Terminal && j.runs == 1 && j.began <= from }) - (if from == now { 1 } else { 0 })
+        if all > p.places() { p.breaks("$me is one more than there are places") }
+        if not_ci >= p.places() { p.breaks("$me takes the place that is for ci") }
+        let blurred = if p.blurred is .Some(since) { now < since + 5 * S } else { false }
+        if before > 0 && !blurred && !p.quiet(me, from) && !p.quiet(me, now) { p.breaks("$me starts beside $before without two quiet seconds") }
     }
+    // This start deleted `room`, and with it what was wrong there.
+    if placed && !p.jobs[me].smudged && p.blurred is .Some(since) && from >= since { p.blurred = .None }
     if placed { p.starts.push((me, from)) }
     p.cores.start(me, p.jobs[me].want, p.jobs[me].alone)
     p.mark()
@@ -235,6 +280,7 @@ priv fn Planet.next(mut p: Planet, me: u64, at: u64) -> u64 {
     let who = me
     for i in 0..p.wakes.len() { if p.wakes[i] < p.wakes[who] { who = i } }
     if p.wakes[who] != NEVER { p.forward(p.wakes[who]) }
+    p.step(who, "")
     who
 }
 
@@ -316,15 +362,28 @@ priv layer Files(me: u64): std.sim.Disk needs { std.sim.Disk, World } {
             }
             std.sim.Disk.run(op)?
         } catch { e => {
-            if fault || e.kind == std.sys.io_of(std.os.ENOSPC, "").kind {
-                World.with { mut p =>
-                    p.tell("$me gets an error: $e")
-                    if op is .Remove { .. } && path == "$HOME/room" { p.blurred = p.now() + 5 * S }
-                    if path != "$HOME/room" && path != "$HOME/log" { p.jobs[me].excused = true }
+            let full = e.kind == std.sys.io_of(std.os.ENOSPC, "").kind
+            World.with { mut p =>
+                p.step(me, "$e")
+                if fault || full { p.tell("$me gets an error: $e") }
+                if path == "$HOME/log" { p.unlogged = true }
+                else if path == "$HOME/room" {
+                    if fault && op is .Remove { .. } {
+                        p.blurred = .Some(p.now())
+                        p.jobs[me].smudged = true
+                    }
                 }
+                // It does not matter that a lock cannot be opened: closing the file does it too.
+                else if (fault || full) && !(op is .Lock { how: .Unlock, .. }) { p.jobs[me].excused = true }
+                // Somebody holds the lock for long, but only when somebody is held up or the clock jumps.
+                else if path == "$HOME/.queue.lock" && (p.trouble.pauses || p.trouble.slow || p.trouble.jumps) { p.jobs[me].excused = true }
             }
             fail e
         } }
+        World.with { mut p =>
+            p.step(me, path)
+            if out is .Bytes { bytes } { p.step(me, std.text.from_utf8_lossy(bytes)) }
+        }
         if out is .Fd { raw } { World.with { mut p => p.jobs[me].files.push((raw, path.clone())) } }
         out
     }
@@ -340,18 +399,26 @@ priv fn clock() -> u64 needs { World } {
 /// The clock as `me` sees it.
 priv layer Time(me: u64): std.sys.Clock needs { World } {
     fn now() -> u64 { clock() }
-    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: clock().to_i64() } }
+    fn wall() -> std.time.Timestamp {
+        let t: u64 = 0
+        World.with { mut p => t = p.now() + p.wall }
+        std.time.Timestamp { ns: t.to_i64() }
+    }
     fn zone_offset(_t: std.time.Timestamp) -> i64 { 0 }
     fn sleep(d: std.time.Duration) {
         World.nap(me, d.ns.to_u64())
-        World.with { mut p => p.jobs[me].held = .None }
+        World.with { mut p =>
+            p.jobs[me].held = .None
+            p.jobs[me].excused = false
+        }
     }
 }
 
 /// The numbers of the processor as `me` sees them: in hundredths of a second, sometimes late or missing.
-priv layer Numbers(me: u64): Processor needs { World } {
+priv layer Numbers(me: u64): Processor needs { World, std.sim.Disk } {
     fn load() -> Load {
         let load = Load {}
+        if !call(me) { return load }
         let before: u64 = 0
         let after: u64 = 0
         World.with { mut p =>
@@ -359,14 +426,16 @@ priv layer Numbers(me: u64): Processor needs { World } {
                 after = p.tape.pick(2500 * MS)
                 before = p.tape.pick(1 + after)
                 after -= before
+                p.jobs[me].paused = true
             }
         }
         World.nap(me, before)
         World.with { mut p =>
             let tick = 10 * MS
-            if !p.blind { load = Load { idle: p.cores.idle / THREAD / tick, all: p.now() * p.cores.threads / tick, threads: p.cores.threads } }
+            if !p.blind { load = Load { idle: p.cores.idle / tick, all: p.now() * p.cores.threads / tick, threads: p.cores.threads } }
         }
         World.nap(me, after)
+        World.with { mut p => p.jobs[me].paused = false }
         load
     }
 }
@@ -388,10 +457,13 @@ priv fn live(me: u64) needs { World, std.sim.Disk } {
         p.jobs[me].stage = .Asking
         kind = p.jobs[me].kind
     }
-    let place: Option<Place> = provide { Files(me), std.sys.SimFs, Time(me), Numbers(me), std.sys.Env.Test, Screen(kind == .Terminal) } {
+    // `Numbers` is outside: when it kills, the true disk has to close the files.
+    let place: Option<Place> = provide { Numbers(me) } { provide { Files(me), std.sys.SimFs, Time(me), std.sys.Env.Test, Screen(kind == .Terminal) } {
         std.sys.Env.Test.set("TURN", kind.word())
         try { .Some(wait_turn(HOME, ["job$me"], "")?) } catch { _ => .None }
-    }
+    } }
+    // The last chance to be killed or paused before the command starts.
+    let _ = call(me)
     let started = clock()
     let runs = false
     let placed = place is .Some(_)
@@ -442,20 +514,25 @@ priv fn weather(me: u64) needs { World, std.sim.Disk } {
             let calm = p.now() >= p.calm
             let t = p.trouble
             p.cores.end(OUTSIDE)
-            let want = if p.tape.pick(2) == 0 { 0 } else { p.tape.pick(p.cores.have() * 5 / 4) }
-            p.cores.start(OUTSIDE, want, NEVER)
+            let most = p.cores.have() * 5 / 4
+            let want = match p.tape.pick(4) { 0 => p.tape.pick(most), 1 => most, _ => 0 }
+            p.cores.start(OUTSIDE, want, ENDLESS)
             p.mark()
+            p.rough = !calm && (t.errors || t.full || t.slow || t.missing || t.jumps)
             p.only_room = p.tape.pick(2) == 0
             p.failing = if t.errors && !calm && p.tape.pick(2) == 0 { if p.only_room { 4 } else { 60 } } else { 0 }
             p.blind = t.missing && !calm && p.tape.pick(2) == 0
             if t.full && !calm && p.tape.pick(2) == 0 { space = 1 + p.tape.pick(400) }
             if t.jumps && !calm && p.tape.pick(3) == 0 {
-                p.skew = p.tape.pick(100 * S)
-                p.blurred = p.now() + 5 * S
-                p.tell("the clock jumps")
+                p.wall = p.tape.pick(100 * S)
+                if p.tape.pick(4) > 0 {
+                    p.skew = p.tape.pick(100 * S)
+                    p.blurred = .Some(p.now())
+                }
+                p.tell("the clocks jump")
             }
             p.tell("others want $want, failing ${p.failing}, blind ${p.blind}, space $space")
-            wait = 200 * MS + p.tape.pick(6 * S)
+            wait = 200 * MS + p.tape.pick(if p.tape.pick(2) == 0 { S } else { 6 * S })
             on = p.jobs.any({ j => j.stage != .Over })
         }
         std.sim.Disk.faults(.{ eio_at: 0, space })
@@ -477,12 +554,14 @@ priv fn made(seed: u64) -> Planet {
     let jobs: Vec<Life> = []
     let wakes: Vec<u64> = []
     let burst: u64 = 0
+    // They come all at once or one by one.
+    let spread = if t.pick(2) == 0 { S } else { 15 * S }
     for _ in 0..2 + t.pick(9) {
         if t.pick(3) == 0 { burst += t.pick(10 * S) }
         let kinds: [Kind; 9] = [.Merge, .Check, .Check, .Other, .Other, .Other, .Ci, .Ci, .Terminal]
         let l = Life {
             kind: kinds[t.pick(9)]
-            arrives: burst + t.pick(S)
+            arrives: burst + t.pick(spread)
             alone: if t.pick(2) == 0 { MS + t.pick(800 * MS) } else if t.pick(6) > 0 { S + t.pick(10 * S) } else { 20 * S + t.pick(20 * S) }
             want: if t.pick(2) == 0 { t.pick(THREAD) } else { t.pick(cores.have() * 5 / 4) }
         }
@@ -511,21 +590,22 @@ priv fn made(seed: u64) -> Planet {
 priv fn after() needs { World, std.sim.Disk } {
     let left = ""
     let log = ""
+    std.sim.Disk.faults(.{ eio_at: 0, space: 0 })
     provide { std.sys.SimFs, std.sys.Clock.Test } {
         left = status(HOME) catch { e => "$e" }
         log = history(HOME) catch { e => "$e" }
     }
     World.with { mut p =>
         if left != "" { p.breaks("all are gone, but not their tickets: $left") }
-        let t = p.trouble
         // Who is killed right after it deleted the ticket of a dead one leaves no line for that one.
-        let sure = !t.pauses && !t.errors && !t.full && !t.slow && !t.jumps && !p.jobs.any({ j => j.dead && j.dies_asking != NEVER })
+        let reaper_died = p.jobs.any({ j => j.dead && j.dies_asking != NEVER })
         for i in 0..p.jobs.len() {
             let l = p.jobs[i].clone()
             if l.runs == 0 && !l.dead { p.breaks("$i never ran") }
             let lines = log.split(" job$i ").len() - 1
             // One killed while it writes its line may leave none.
-            if lines > 1 || (sure && lines == 0 && l.placed && !(l.dead && l.dies_ending != NEVER)) { p.breaks("$i has $lines lines in log") }
+            let sure = l.placed && !p.unlogged && !l.excused && !(l.dead && (reaper_died || l.dies_ending != NEVER))
+            if lines > 1 || (sure && lines == 0) { p.breaks("$i has $lines lines in log") }
         }
     }
 }
@@ -545,7 +625,7 @@ priv fn world(move start: Planet) -> (str, str) needs { std.tasks.Tasks } {
         let broken = false
         World.with { mut p => broken = p.broken != "" }
         if !broken { after() }
-        World.with { mut p => result = (p.broken.clone(), p.story.clone()) }
+        World.with { mut p => result = (p.broken.clone(), "${p.story}${p.steps} is the sum of all steps\n") }
     }
     planet.release_mutex()
     result
@@ -562,3 +642,6 @@ priv fn worlds(from: u64, to: u64) needs { std.tasks.Tasks, std.test.Asserts } {
 // broke; `blood test -k "sim: one world" --seed N` shows that one alone.
 test "sim: 100 worlds" (seed: u64) { provide { std.tasks.PoolTasks } { worlds(seed * 100, seed * 100 + 100) } }
 test "sim: one world" (seed: u64) { provide { std.tasks.PoolTasks } { worlds(seed, seed + 1) } }
+test "sim: a world is the same every time" {
+    provide { std.tasks.PoolTasks } { for seed in 0..50 { assert world(made(seed)) == world(made(seed)) } }
+}

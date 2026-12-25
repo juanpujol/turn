@@ -90,7 +90,7 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 
 ## Compare rules
 
-`sim/variants.sh [log]` replays the commands of a log, and of a made-up day, through variants of the rule on a simulated processor with 16 threads, and shows how long commands waited and how full the processor was. It uses the averages in the log: it does not know bursts within a command, memory, disk, time limits or work outside the queue, and it does not let agents ask later because they waited. So it tells which of two variants waits less, not whether a queue is worth it.
+`sim/variants.sh [log]` replays the commands of a log, and of a made-up day, through variants of the rule on a simulated processor with 16 threads. It shows how long commands waited and how full the processor was. That is a hint for one guessed day of work, not a measurement: it guesses what the log does not say, knows only averages of each command, and knows nothing of memory, disk, time limits or work outside the queue. Its agents do not ask later because they waited. It cannot tell whether a queue is worth it.
 
 ## Build it yourself
 
@@ -104,7 +104,8 @@ blood build turn.main -o ./turn
 ```
 
 - `blood test` checks the queue on a fake clock and file system, and the rule in every state that four commands of any rank can reach: never more running than places, always one left for `ci`, never a second one without room, somebody may start whenever a waiter could use a free place, and every waiter gets its turn or dies. That last one assumes that jobs end, waiters keep asking and time passes. It does this for computers with 2, 3 and 4 places, while room comes and goes at any moment. The proof covers who may start in `next.blood`, not the look at the processor and the files, locks and processes around it. The order of ranks is tested by example, not proved.
-- `blood test` also runs the real code around the rule in 800 simulated computers with up to ten commands each. A seed decides who comes when, how busy the processor is, and what goes wrong: a `turn` killed or paused at any point, calls that fail, a full disk, late or missing processor numbers, a clock that jumps. It checks that each command runs once, never more than there are places, a second one only after two quiet seconds, and that a free place is taken and everybody gets a turn. The two seconds cannot hold right after a clock jump or when the queue's file `room` cannot be deleted. A paused `turn` that holds the lock lets others run without a place. `blood test -k "sim: 100 worlds" --release --seeds 0:100` searches longer.
+- `blood test` also runs the real code around the rule in 800 simulated computers with up to ten commands each. A seed decides who comes when, how busy the processor is and what goes wrong: a `turn` killed or paused, calls that fail, a full disk, late or missing processor numbers, clocks that jump. The same seed gives the same steps every time. It checks that never more run than there are places, that a second one is let go only after two quiet seconds, that nobody skips the queue without a reason, that free places are taken, and that everybody gets a turn. It does not run `main` itself. `blood test -k "sim: 100 worlds" --release --seeds 0:100` searches longer.
+- The two seconds do not hold right after the clock jumps, when the file `room` cannot be deleted, or when a `turn` is paused after it was let go and before its command starts: the others cannot see that. While a paused `turn` holds the lock, others run without a place.
 - `prove.sh` checks it with real processes.
 
 ## Limits

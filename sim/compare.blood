@@ -94,7 +94,7 @@ fn day(seed: u64, threads: u64) -> Vec<Command> {
                 let length = t.pick(10)
                 let alone = if length < 5 { TENTH + t.pick(SECOND) } else if length < 9 { SECOND + t.pick(15 * SECOND) } else { 15 * SECOND + t.pick(105 * SECOND) }
                 let most = if length < 5 { 2 } else { threads }
-                all.push(Command { arrives: now, kind: kinds[t.pick(8)], alone, want: THREAD / 2 + t.pick(most * THREAD) })
+                all.push(Command { arrives: now, kind: kinds[t.pick(8)], alone, want: THREAD / 2 + t.pick(most * THREAD - THREAD / 2) })
                 now += alone + t.pick(5 * SECOND)
             }
             now += t.pick(1200 * SECOND)
@@ -106,6 +106,8 @@ fn day(seed: u64, threads: u64) -> Vec<Command> {
 /// Runs all of them, in order of arrival, and returns the line for the scoreboard.
 fn replay(all: Vec<Command>, threads: u64) -> str {
     let commands = all.clone()
+    // The computer runs for a while already, or its first numbers would be zero.
+    for c in mut commands { c.arrives += SECOND }
     commands.sort_by { a, b => a.arrives.cmp(b.arrives) }
     // The time of arrival names a ticket, as in `enter`.
     for i in 1..commands.len() { if commands[i].arrives <= commands[i - 1].arrives { commands[i].arrives = commands[i - 1].arrives + 1 } }
@@ -118,12 +120,13 @@ fn replay(all: Vec<Command>, threads: u64) -> str {
     let slow: Vec<(u64, u64)> = []
     let waited: u64 = 0
     let full: u64 = 0
-    // How much longer a small job on one thread takes, in hundredths, and for how long that was so.
+    // How much longer a small job on one thread would take if all stayed as it is, in hundredths, and
+    // for how long that was so.
     let small: Vec<(u64, u64)> = []
     loop {
         let at = if come < commands.len() { commands[come].arrives } else { std.u64.MAX }
         for w in waiters { at = std.num.min(at, w.looks) }
-        for w in cores.works { at = std.num.min(at, cores.now + cores.takes(w.left)) }
+        at = std.num.min(at, cores.ends())
         if at == std.u64.MAX { break }
         let want = cores.wanted()
         if want > cores.have() { full += at - cores.now }
@@ -132,7 +135,9 @@ fn replay(all: Vec<Command>, threads: u64) -> str {
         for w in cores.works {
             if w.left > 0 { continue }
             let c = commands[w.id]
-            slow.push(((at - c.arrives) * 100 / c.alone, 1))
+            // Alone it cannot use more than there is either.
+            let alone = std.num.max(c.alone, c.alone * c.want / cores.have())
+            slow.push(((at - c.arrives) * 100 / alone, 1))
             tickets.retain { t => t.arrived != c.arrives }
         }
         cores.works.retain { w => w.left > 0 }
@@ -148,7 +153,7 @@ fn replay(all: Vec<Command>, threads: u64) -> str {
             // As in `look` and `shared_look`.
             let open: u64 = 1
             if tickets.any({ t => t.running && t.kind != .Terminal }) {
-                let load = Load { idle: cores.idle / THREAD / 10_000_000, all: at * threads / 10_000_000, threads }
+                let load = Load { idle: cores.idle / 10_000_000, all: at * threads / 10_000_000, threads }
                 if room is .Some(last) && !last.due(at) { open = last.open_at(at) } else {
                     let new = watch(room, at, load)
                     open = new.open

@@ -12,25 +12,27 @@ pub struct Work { pub id: u64, pub want: u64, pub left: u64 }
 pub struct Cores {
     pub threads: u64
     pub now: u64 = 0
-    /// Thousandths of a thread times nanoseconds that nobody used.
+    /// The nanoseconds that threads had nothing to do, all together.
     pub idle: u64 = 0
     pub works: Vec<Work> = []
 }
 
 pub fn Cores.have(c: Cores) -> u64 { c.threads * THREAD }
 
+/// What all who are not done want together.
 pub fn Cores.wanted(c: Cores) -> u64 {
     let sum: u64 = 0
-    for w in c.works { sum += w.want }
+    for w in c.works { if w.left > 0 { sum += w.want } }
     sum
 }
 
-/// Moves the time to `now`. Nobody may start or end in between.
+/// Moves the time to `now`, which is not after `ends`.
 pub fn Cores.forward(mut c: Cores, now: u64) {
     let all = c.wanted()
     let have = c.have()
     let time = now - c.now
-    if all < have { c.idle += (have - all) * time }
+    // Divided first, or a month would be too much.
+    if all < have { c.idle += (have - all) * (time / THREAD) + (have - all) * (time % THREAD) / THREAD }
     let done = if all > have { time * have / all } else { time }
     for w in mut c.works { w.left = w.left.saturating_sub(done) }
     c.now = now
@@ -40,6 +42,13 @@ pub fn Cores.forward(mut c: Cores, now: u64) {
 pub fn Cores.takes(c: Cores, left: u64) -> u64 {
     let all = c.wanted()
     if all > c.have() { (left * all + c.have() - 1) / c.have() } else { left }
+}
+
+/// When the first of those who run is done, if nothing changes.
+pub fn Cores.ends(c: Cores) -> u64 {
+    let first = std.u64.MAX
+    for w in c.works { if w.left > 0 { first = std.num.min(first, c.now + c.takes(w.left)) } }
+    first
 }
 
 pub fn Cores.start(mut c: Cores, id: u64, want: u64, left: u64) { c.works.push(Work { id, want, left }) }

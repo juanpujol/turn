@@ -11,7 +11,7 @@ test "cores: when all want more than there is, all get less" {
     assert c.works[0].left == 0 && c.works[1].left == 94 && c.idle == 0
     c.end(1)
     c.forward(20)
-    assert c.works[0].left == 86 && c.idle == 8 * THREAD
+    assert c.works[0].left == 86 && c.idle == 8
 }
 
 test "compare: a second command waits two seconds, or until the first is done when that needs too much" {
@@ -19,8 +19,7 @@ test "compare: a second command waits two seconds, or until the first is done wh
     for (cpu, want) in [("20.0s", "2.0|3.0|3.0|2|0|1.0|1.0|2"), ("150.0s", "6.0|11.0|11.0|10|0|1.0|1.0|2")] {
         let all = logged("$line $cpu\nnot a line\n2026-01-01T00:00:01Z other b waited 0s ran 1s exit 1")
         assert all.len() == 2 && all[0].arrives == 0
-        all[0].arrives = SECOND
-        all[1] = Command { arrives: SECOND + 1, kind: .Other, alone: SECOND, want: THREAD }
+        all[1] = Command { arrives: 1, kind: .Other, alone: SECOND, want: THREAD }
         assert replay(all, 16) == want
     }
 }
