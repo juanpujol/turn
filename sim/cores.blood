@@ -4,6 +4,9 @@ namespace turn
 /// Shares of the processor are counted in thousandths of a thread.
 pub const THREAD: u64 = 1000
 
+/// Names the work outside the queue, which is never done.
+pub const OUTSIDE: u64 = std.u64.MAX
+
 /// Something that runs: how much it wants while it runs, and how long it still would, alone.
 @derive(Copy)
 pub struct Work { pub id: u64, pub want: u64, pub left: u64 }

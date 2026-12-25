@@ -16,17 +16,32 @@ test "cores: when all want more than there is, all get less" {
 
 test "compare: a second command waits two seconds, or until the first is done when that needs too much" {
     let line = "2026-01-01T00:00:00Z check a waited 9.9s ran 10.0s exit 0 cpu"
-    for (cpu, want) in [("20.0s", "2.0|3.0|3.0|2|0|1.0|1.0|2"), ("150.0s", "6.0|11.0|11.0|10|0|1.0|1.0|2")] {
+    for (cpu, want) in [("20.0s", "2.0|2|2.0|2.0|2|2.0|2.0|0|1.0|1.0|2"), ("150.0s", "6.0|10|10.0|10.0|10|10.0|10.0|0|1.0|1.0|2")] {
         let all = logged("$line $cpu\nnot a line\n2026-01-01T00:00:01Z other b waited 0s ran 1s exit 1")
         assert all.len() == 2 && all[0].arrives == 0
         all[1] = Command { arrives: 1, kind: .Other, alone: SECOND, want: THREAD }
-        assert replay(all, 16) == want
+        assert score(all, Computer { threads: 16, outside: 0 }) == want
     }
 }
 
 test "compare: a log without processor times, and a made-up day, are the same every time" {
     let all = logged("2026-01-01T00:00:00Z ci a waited 0s ran 0s exit 0\n2026-01-01T00:00:09Z ci b stopped waiting within 5s")
     assert all.len() == 1 && all[0].alone == TENTH / 2 && all[0].want == THREAD
-    let one = replay(day(3, 16), 16)
-    assert one == replay(day(3, 16), 16) && one != replay(day(4, 16), 16)
+    let one = score(day(3, 16), Computer { threads: 16, outside: 8 })
+    assert one == score(day(3, 16), Computer { threads: 16, outside: 8 }) && one != score(day(4, 16), Computer { threads: 16, outside: 8 }) && one != score(day(3, 16), Computer { threads: 16, outside: 0 })
+}
+
+test "compare: a rule under trial lets a second command in without room" {
+    let all: Vec<Command> = [
+        Command { arrives: 0, kind: .Other, alone: 100 * SECOND, want: 16 * THREAD },
+        Command { arrives: SECOND, kind: .Other, alone: SECOND, want: THREAD },
+        Command { arrives: 2 * SECOND, kind: .Other, alone: SECOND, want: THREAD },
+    ]
+    // Without it both wait for the first. Else one goes 20 s after the last start and the other 20 s
+    // later, or one goes when it has waited 20 s and the other when that one is done.
+    for (c, want) in [
+        (Computer { threads: 16 }, "198"),
+        (Computer { threads: 16, nobody_for: 20 * SECOND }, "57"),
+        (Computer { threads: 16, waited_for: 20 * SECOND }, "40"),
+    ] { assert score(all, c).split("|")[1] == want }
 }

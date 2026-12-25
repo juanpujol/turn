@@ -91,7 +91,7 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 
 ## Compare rules
 
-`sim/variants.sh [log]` replays the finished commands of a log, and of a made-up day, through variants of the rule on a simulated processor with 16 threads. It shows how long commands waited and how full the processor was. That is a hint for one guessed day of work, not a measurement: it guesses what the log does not say, knows only averages of each command, and knows nothing of memory, disk, time limits or work outside the queue. Its agents do not ask later because they waited. It cannot tell whether a queue is worth it.
+`sim/variants.sh [log]` replays the finished commands of a log, and of a made-up day, through variants of the rule on a simulated processor with 16 threads, while work outside the queue comes and goes. It shows how long commands waited and how full the processor was. That is a hint for one guessed day of work, not a measurement: it guesses what the log does not say, also the work outside, knows only averages of each command, and knows nothing of memory, disk or time limits. Its agents do not ask later because they waited. It cannot tell whether a queue is worth it.
 
 ## Build it yourself
 

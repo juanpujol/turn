@@ -21,8 +21,7 @@ const ROOMY: u64 = 5 * S
 /// Longer than anything here lasts.
 const LAST: u64 = 100_000 * S
 const NEVER: u64 = std.u64.MAX
-/// Everything that uses the processor outside the queue. It is never done: the weather starts it anew before.
-const OUTSIDE: u64 = std.u64.MAX
+/// How long the weather's work would take: it is started anew before.
 const ENDLESS: u64 = 1000 * S
 
 @derive(Copy, Eq)

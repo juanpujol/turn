@@ -1,6 +1,10 @@
-/// How good is the rule? `compare THREADS SPEED LOG` replays the commands of a `log` through the real
-/// rule on a made-up processor, `SPEED` times as fast as they came. With a number instead of `LOG`
-/// it makes up a busy day from that seed. Prints one line; `variants.sh` compares variants of the rule.
+/// How good is the rule? `compare THREADS SPEED LOG OUTSIDE` replays the commands of a `log` through the
+/// real rule on a made-up processor, `SPEED` times as fast as they came. With a number instead of `LOG`
+/// it makes up a busy day from that seed. Work outside the queue wants `OUTSIDE` threads for some
+/// minutes, then none for about four times as long. Prints one line; `variants.sh` compares variants.
+///
+/// `nobody SECONDS` or `waited SECONDS` at the end tries a rule that `turn` does not have: a second
+/// command may start without room when nobody was let in for so long, or when one has waited so long.
 ///
 /// Time and processor are made up; `next` and `watch` are the real ones, used as in `queue.blood`.
 namespace turn
@@ -9,6 +13,17 @@ priv const SECOND: u64 = 1_000_000_000
 priv const TENTH: u64 = 100_000_000
 /// As in `wait_turn`.
 priv const LOOK: u64 = 250_000_000
+
+/// How many places `next` hears of when a rule under trial opens the second one. With two that one
+/// would be for ci, unless ci has the first.
+priv const OPEN_THEN: u64 = 3
+
+/// With work from outside a replay runs so many times, each time with other stretches.
+priv const REPLAYS: u64 = 10
+
+/// What the commands run on: its threads, those that work outside the queue wants, and the rule under trial.
+@derive(Copy)
+struct Computer { threads: u64, outside: u64 = 0, nobody_for: u64 = std.u64.MAX, waited_for: u64 = std.u64.MAX }
 
 /// One command: when it comes, how long it runs alone and how many thousandths of a thread it wants.
 @derive(Copy)
@@ -20,8 +35,8 @@ struct Waiter { id: u64, looks: u64 }
 pub fn compare.main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() != 3 {
-            std.sys.Stdio.eprintln("compare THREADS SPEED LOG-OR-SEED")
+        if args.len() != 4 && args.len() != 6 {
+            std.sys.Stdio.eprintln("compare THREADS SPEED LOG-OR-SEED OUTSIDE [nobody|waited SECONDS]")
             return 2
         }
         let threads = std.num.parse_u64(args[0]) ?? 16
@@ -38,7 +53,12 @@ pub fn compare.main() -> u8 {
             commands = logged(text)
         }
         for c in mut commands { c.arrives = c.arrives / speed }
-        let line = replay(commands, threads)
+        let c = Computer { threads, outside: std.num.parse_u64(args[3]) ?? 0 }
+        if args.len() == 6 {
+            let after = (std.num.parse_u64(args[5]) ?? 0) * SECOND
+            if args[4] == "nobody" { c.nobody_for = after } else { c.waited_for = after }
+        }
+        let line = score(commands, c)
         std.sys.Stdio.write_out("$line\n") ?? ()
         0
     }
@@ -103,8 +123,37 @@ fn day(seed: u64, threads: u64) -> Vec<Command> {
     all
 }
 
-/// Runs all of them, in order of arrival, and returns the line for the scoreboard.
-fn replay(all: Vec<Command>, threads: u64) -> str {
+/// What is counted, for each command or for each stretch of time.
+struct Score {
+    /// The time from asking to the end, in hundredths of the time alone.
+    slow: Vec<(u64, u64)> = []
+    /// Hundredths of a second that each waited, and that those waited who run for less than ten seconds.
+    waits: Vec<(u64, u64)> = []
+    short: Vec<(u64, u64)> = []
+    /// How much longer a small job on one thread would take if all stayed as it is, in hundredths, and
+    /// for how long that was so.
+    small: Vec<(u64, u64)> = []
+    /// For how long all wanted more than there is.
+    full: u64 = 0
+}
+
+/// Replays them and returns the line for the scoreboard. Sums are for one replay.
+fn score(all: Vec<Command>, computer: Computer) -> str {
+    let s = Score {}
+    let runs = if computer.outside > 0 { REPLAYS } else { 1 }
+    for seed in 0..runs { replay(all, computer, seed, mut s) }
+    "${times(sum(s.slow) / std.num.max(1, s.slow.len()))}|${sum(s.waits) / 100 / runs}|${worst(s.waits)}|${sum(s.short) / 100 / runs}|${worst(s.short)}|${s.full / SECOND / runs}|${worst(s.small)}|${s.slow.len() / runs}"
+}
+
+fn sum(values: Vec<(u64, u64)>) -> u64 {
+    let sum: u64 = 0
+    for (v, _) in values { sum += v }
+    sum
+}
+
+/// Runs all of them once, in order of arrival.
+fn replay(all: Vec<Command>, computer: Computer, seed: u64, mut score: Score) {
+    let threads = computer.threads
     let commands = all.clone()
     // The computer runs for a while already, or its first numbers would be zero.
     for c in mut commands { c.arrives += SECOND }
@@ -116,28 +165,32 @@ fn replay(all: Vec<Command>, threads: u64) -> str {
     let waiters: Vec<Waiter> = []
     let room: Option<Watch> = .None
     let come: u64 = 0
-    // Per command: the time from asking to the end, in hundredths of the time alone.
-    let slow: Vec<(u64, u64)> = []
-    let waited: u64 = 0
-    let full: u64 = 0
-    // How much longer a small job on one thread would take if all stayed as it is, in hundredths, and
-    // for how long that was so.
-    let small: Vec<(u64, u64)> = []
+    let let_in: u64 = 0
+    // The work from outside changes now, and is there or not.
+    let tape = std.tape.fresh(seed)
+    let turns: u64 = 0
+    let busy = false
     loop {
-        let at = if come < commands.len() { commands[come].arrives } else { std.u64.MAX }
+        if come == commands.len() && waiters.is_empty() && cores.works.all({ w => w.id == OUTSIDE }) { break }
+        let at = std.num.min(cores.ends(), turns)
+        if come < commands.len() { at = std.num.min(at, commands[come].arrives) }
         for w in waiters { at = std.num.min(at, w.looks) }
-        at = std.num.min(at, cores.ends())
-        if at == std.u64.MAX { break }
         let want = cores.wanted()
-        if want > cores.have() { full += at - cores.now }
-        small.push((std.num.max(100, (want + THREAD) * 100 / cores.have()), at - cores.now))
+        if want > cores.have() { score.full += at - cores.now }
+        score.small.push((std.num.max(100, (want + THREAD) * 100 / cores.have()), at - cores.now))
         cores.forward(at)
+        if at == turns {
+            busy = if turns == 0 { tape.pick(5) == 0 } else { !busy }
+            turns += (if busy { 60 + tape.pick(360) } else { 240 + tape.pick(1440) }) * SECOND
+            cores.end(OUTSIDE)
+            if busy { cores.start(OUTSIDE, computer.outside * THREAD, 1000 * SECOND) }
+        }
         for w in cores.works {
             if w.left > 0 { continue }
             let c = commands[w.id]
             // Alone it cannot use more than there is either.
             let alone = std.num.max(c.alone, c.alone * c.want / cores.have())
-            slow.push(((at - c.arrives) * 100 / alone, 1))
+            score.slow.push(((at - c.arrives) * 100 / alone, 1))
             tickets.retain { t => t.arrived != c.arrives }
         }
         cores.works.retain { w => w.left > 0 }
@@ -160,6 +213,8 @@ fn replay(all: Vec<Command>, threads: u64) -> str {
                     room = .Some(new)
                 }
             }
+            let late = at - let_in >= computer.nobody_for || tickets.any({ t => !t.running && t.age(at) >= computer.waited_for })
+            if late && tickets.count({ t => t.running && t.kind != .Terminal }) < 2 { open = std.num.max(open, OPEN_THEN) }
             if c.kind != .Terminal && next(tickets, at, open) != .Some(c.arrives) {
                 w.looks = at + LOOK
                 continue
@@ -167,14 +222,14 @@ fn replay(all: Vec<Command>, threads: u64) -> str {
             room = .None
             for t in mut tickets { if t.arrived == c.arrives { t.running = true } }
             started.push(w.id)
-            waited += at - c.arrives
+            let_in = at
+            let waited: (u64, u64) = ((at - c.arrives) / (SECOND / 100), 1)
+            score.waits.push(waited)
+            if c.alone < 10 * SECOND { score.short.push(waited) }
             cores.start(w.id, c.want, c.alone)
         }
         waiters.retain { w => !started.contains(w.id) }
     }
-    let sum: u64 = 0
-    for (v, _) in slow { sum += v }
-    "${times(sum / std.num.max(1, slow.len()))}|${worst(slow)}|${waited / SECOND}|${full / SECOND}|${worst(small)}|${slow.len()}"
 }
 
 /// The value that 9 of 10 do not pass, and the worst. Each value counts as often as its second number says.

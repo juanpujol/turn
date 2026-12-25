@@ -26,14 +26,12 @@ variant() { # NAME FILE SED...: the rule with these edits. Each edit must change
 }
 variant "as it is"
 variant "1 quiet second" next.blood 's/QUIET_NS: u64 = 2_/QUIET_NS: u64 = 1_/'
-variant "3 quiet seconds" next.blood 's/QUIET_NS: u64 = 2_/QUIET_NS: u64 = 3_/'
 variant "a place per 4 threads" next.blood 's|1 \+ threads / 8|1 + threads / 4|'
-variant "a place per 2 threads" next.blood 's|1 \+ threads / 8|1 + threads / 2|'
+both=(next.blood 's/QUIET_NS: u64 = 2_/QUIET_NS: u64 = 1_/' next.blood 's|1 \+ threads / 8|1 + threads / 4|')
+variant "both" "${both[@]}"
 variant "a third idle" next.blood 's/idle \* 2 >= all/idle * 3 >= all/'
 variant "a quarter idle" next.blood 's/idle \* 2 >= all/idle * 4 >= all/'
-variant "look every 100 ms" sim/compare.blood 's/LOOK: u64 = 250_/LOOK: u64 = 100_/'
-variant "look every 500 ms" sim/compare.blood 's/LOOK: u64 = 250_/LOOK: u64 = 500_/'
-variant "1 second, per 4 threads" next.blood 's/QUIET_NS: u64 = 2_/QUIET_NS: u64 = 1_/' next.blood 's|1 \+ threads / 8|1 + threads / 4|'
+variant "nobody let in for 20 s, second for ci" sim/compare.blood 's/(OPEN_THEN: u64 = )3/\12/'
 variant "v0.2.0" sim/compare.blood 's/next\(tickets, at, open\)/next(tickets, at)/'
 { git -C "$repo" show v0.2.0:next.blood; echo; echo 'fn places(threads: u64) -> u64 { threads }'; sed -n '/^\/\/\/ How long the processor must/,$p' "$repo/next.blood"; } >"$dir/next.blood"
 variant "no turn at all" sim/compare.blood 's/c.kind != .Terminal \&\& next/false \&\& next/'
@@ -45,18 +43,31 @@ for half in 0 1; do
 done
 wait
 
-table() { # TITLE SPEED LOG-OR-SEED
-    printf '\n%s\n' "$1"
+row() { # VARIANT NAME ARGUMENTS...
+    local dir=$top/$1 name=$2; shift 2
+    echo "$name|$(nice -n 19 "$dir/compare" $threads "$@")"
+}
+table() { # TITLE SPEED LOG-OR-SEED OUTSIDE
+    printf '\n%s, %s threads busy outside at times\n' "$1" "$4"
     {
-        echo "rule|slowdown|9 of 10|worst|waited, s|too full, s|small job, 9 of 10 (estimate)|worst|commands"
-        for ((v = 0; v <= last; v++)); do echo "${variants[v]}|$(nice -n 19 "$top/$v/compare" $threads "$2" "$3")"; done
-        [[ $3 == */log && $2 == 1 ]] && awk '
-            $4 == "waited" && $6 == "ran" { w = $5 + 0; r = $7 + 0; if (!r) r = 0.05; n++; all += w; sum += s[n] = (w + r) / r }
-            END { while (++i < n) for (j = i; j && s[j] > s[j + 1]; j--) { t = s[j]; s[j] = s[j + 1]; s[j + 1] = t }
-                  printf "the log itself (0.0 s counts as 0.05)|%.1f|%.1f|%.1f|%d|-|-|-|%d\n", sum / n, s[n - int(n / 10)], s[n], all, n }' "$3"
+        echo "rule|slowdown|waited, s|9 of 10|worst|under 10 s: waited, s|9 of 10|worst|too full, s|small job, 9 of 10 (estimate)|worst|commands"
+        for ((v = 0; v <= last; v++)); do
+            [[ ${variants[v]} == nobody* ]] && { row $v "${variants[v]}" "${@:2}" nobody 20; continue; }
+            row $v "${variants[v]}" "${@:2}"
+            [[ ${variants[v]} == "as it is" || ${variants[v]} == both ]] || continue
+            for n in 10 20 30 60; do row $v "${variants[v]}, second if nobody let in for $n s" "${@:2}" nobody $n; done
+            for n in 10 20 30 60; do row $v "${variants[v]}, second if one waited $n s" "${@:2}" waited $n; done
+            row $v "${variants[v]}, always a second" "${@:2}" waited 0
+        done
+        [[ $3 == */log && $2 == 1 && $4 == 0 ]] && awk '
+            $4 == "waited" && $6 == "ran" { w = $5 + 0; r = $7 + 0; if (!r) r = 0.05; sum += (w + r) / r; all += a[++n] = w; if (r < 10) short += b[++m] = w }
+            function up(v, k,  i, j, t) { while (++i < k) for (j = i; j && v[j] > v[j + 1]; j--) { t = v[j]; v[j] = v[j + 1]; v[j + 1] = t } }
+            END { up(a, n); up(b, m); printf "the log itself (0.0 s counts as 0.05)|%.1f|%d|%.1f|%.1f|%d|%.1f|%.1f|-|-|-|%d\n", sum / n, all, a[n - int(n / 10)], a[n], short, b[m - int(m / 10)], b[m], n }' "$3"
     } | column -t -s '|'
 }
-if [[ $log ]]; then
-    for speed in 1 2 4; do table "The log, $speed times as fast" $speed "$top/log"; done
-fi
-for speed in 1 2; do table "A made-up day, $speed times as fast" $speed 1; done
+for outside in 0 4 8 12; do
+    [[ $log ]] && table "The log" 1 "$top/log" $outside
+    table "A made-up day" 1 1 $outside
+done
+[[ $log ]] && table "The log, twice as fast" 2 "$top/log" 8
+exit 0
