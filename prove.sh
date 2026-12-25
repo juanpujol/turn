@@ -189,6 +189,8 @@ codes() {
     check "exit codes in log" "$(grep -oE '[^ ]+ waited .*' turn/log | sed -E 's/ waited.*exit//; s/ cpu.*//' | xargs)" "sh 7 sh 137 no-such-command 127 passwd 126"
     mkdir "secret folder"; ln -s /usr/bin/true "secret folder/fine"; "$turn" "secret folder/fine" secret
     check "log has the program's name only" "$(tail -1 turn/log | cut -d' ' -f3) $(grep -c secret turn/log)" "fine 0"
+    TURN_NAME="unit / step 2" "$turn" sh -c 'echo "$TURN_NAME"' secret >said
+    check "log has the name from the caller, the command its variable" "$(tail -1 turn/log | cut -d' ' -f3) $(cat said)" "unit---step-2 unit / step 2"
     out=$("$turn" 2>&1); check "turn alone: usage" "$? $(lines <<<"$out")" "2 3"
     check "stdin and bytes" "$(printf 'a\xffb' | "$turn" cat | od -An -tx1 | xargs)" "61 ff 62"
     check "same environment" "$(env -u _ "$turn" env | grep -v ^_=)" "$(env -u _ env | grep -v ^_=)"

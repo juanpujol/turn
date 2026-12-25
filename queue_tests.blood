@@ -290,3 +290,12 @@ test "queue: any other TURN means everything else" {
     assert Kind.named("MERGE") == .None
     assert Kind.named("") == .None
 }
+
+test "queue: a name from the caller becomes one short word" {
+    assert one_word("checks / unit tests (1)") == "checks---unit-tests--1-"
+    assert one_word("a.b_c:9") == "a.b_c:9"
+    assert one_word("é\n x") == "---x"
+    let long = ""
+    for _ in 0..99 { long.push("a") }
+    assert one_word(long).len() == 60
+}

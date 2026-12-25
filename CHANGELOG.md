@@ -6,6 +6,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org), vers
 
 ### Features
 
+- `TURN_NAME` gives a command a name of its own in the log
 - more commands start when the processor has room, and only then; the place kept for `ci` waits for room too
 - the number of places follows from the computer: one, and one more for every eight processor threads, at least two
 

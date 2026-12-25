@@ -78,6 +78,7 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 2026-12-25T15:46:10Z other bun ended unseen within 90s
 ```
 
+- The third word is the program. When that says little, as for `bash step.sh`, the caller can give a name: `TURN_NAME=unit-tests turn bash step.sh`. It shows in `log`, `turn stats`, `turn status` and to those who wait, so it should hold no secret.
 - `cpu` is the processor time of the command and of all processes it waited for. More than `ran` means that it used several processor threads. Work that it hands to a service, such as a container, or leaves behind when it ends is not in it.
 - After a `terminal` command that ended normally come its parent programs.
 - The last two are for a `turn` that was killed or found the queue broken, so nobody told the queue how it ended. The next `turn` that looks writes them, and the time is the most it can have been. Its command may still be running.
