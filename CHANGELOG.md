@@ -2,6 +2,14 @@
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org), versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Features
+
+- `turn stats` sums up the log
+- the log shows the processor time of every command, and tenths of a second
+- `probe.sh` times a small fixed job, to compare how slow a computer feels
+
 ## [0.1.0](https://github.com/juanpujol/turn/releases/tag/v0.1.0) (2026-12-25)
 
 ### Features

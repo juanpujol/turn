@@ -35,7 +35,7 @@ crowd() {
         { d = $1 == "+" ? 1 : -1; n += d; if ($2 != "ci") m += d; s += d > 0 }
         n > most { most = n } m > most_m { most_m = m }
         END { print s, most, most_m, n }' marks)" "40 2 1 0"
-    check "40 lines in log, all with an end" "$(grep -cE '^[0-9TZ:-]{20} (ci|check|merge|other) sh waited [0-9]+s ran [0-9]+s exit 0$' turn/log) $(lines turn/log)" "40 40"
+    check "40 lines in log, all with an end" "$(grep -cE '^[0-9TZ:-]{20} (ci|check|merge|other) sh waited [0-9.]+s ran [0-9.]+s exit 0 cpu [0-9.]+s$' turn/log) $(lines turn/log)" "40 40"
     check "no tickets left" "$(ls turn)" log
     check "the folder is private" "$(ls -ld turn | cut -c1-10)" drwx------
 }
@@ -56,8 +56,8 @@ killed() {
     check "holder and first waiter killed: only the second waiter runs" "$(cat ran)" second
     check "the killed holder's command runs on" "$(basename "$(ps -o comm= -p "$child")")" sleep
     kill "$child"
-    check "log says who ended unseen and who stopped waiting" "$(cut -d' ' -f2- turn/log | sed -E 's/[0-9]+s/Ns/g' | sort)" "other sh stopped waiting within Ns
-other sh waited Ns ran Ns exit 0
+    check "log says who ended unseen and who stopped waiting" "$(cut -d' ' -f2- turn/log | sed -E 's/[0-9.]+s/Ns/g' | sort)" "other sh stopped waiting within Ns
+other sh waited Ns ran Ns exit 0 cpu Ns
 other sleep ended unseen within Ns"
 }
 
@@ -84,7 +84,7 @@ S
     sees "running terminal.*sleep 0.7 (.*script"
     free
     wait
-    check "a terminal command is in log with its parents" "$(grep -c 'terminal [a-z]* waited 0s ran [0-9]*s exit [0-9]*: .*script' turn/log)" 3
+    check "a terminal command is in log with its parents" "$(grep -c 'terminal [a-z]* waited 0.0s ran [0-9.]*s exit [0-9]* cpu [0-9.]*s: .*script' turn/log)" 3
 }
 
 messages() {
@@ -185,10 +185,10 @@ codes() {
     "$turn" sh -c 'kill -9 $$'; check "killed by a signal" $? 137
     out=$("$turn" no-such-command 2>&1); check "missing command" "$? $out" "127 turn: no-such-command: No such file or directory"
     out=$("$turn" /etc/passwd 2>&1); check "not a program" "$? $out" "126 turn: /etc/passwd: Permission denied"
-    check "exit codes in log" "$(grep -oE '[^ ]+ waited .*' turn/log | sed -E 's/ waited.*exit//' | xargs)" "sh 7 sh 137 no-such-command 127 passwd 126"
+    check "exit codes in log" "$(grep -oE '[^ ]+ waited .*' turn/log | sed -E 's/ waited.*exit//; s/ cpu.*//' | xargs)" "sh 7 sh 137 no-such-command 127 passwd 126"
     mkdir "secret folder"; ln -s /usr/bin/true "secret folder/fine"; "$turn" "secret folder/fine" secret
     check "log has the program's name only" "$(tail -1 turn/log | cut -d' ' -f3) $(grep -c secret turn/log)" "fine 0"
-    out=$("$turn" 2>&1); check "turn alone: usage" "$? $(lines <<<"$out")" "2 2"
+    out=$("$turn" 2>&1); check "turn alone: usage" "$? $(lines <<<"$out")" "2 3"
     check "stdin and bytes" "$(printf 'a\xffb' | "$turn" cat | od -An -tx1 | xargs)" "61 ff 62"
     check "same environment" "$(env -u _ "$turn" env | grep -v ^_=)" "$(env -u _ env | grep -v ^_=)"
     for signal in TERM HUP; do
@@ -199,6 +199,17 @@ codes() {
         wait $!
         check "$signal reaches the command" $? 5
     done
+}
+
+work() { # Three processes that each work for a second of processor time, and one level deeper.
+    cat >busy <<'P'
+for (1 .. 3) { fork or do { while ((times)[0] < 1) { $x++ for 1 .. 50000 } exit } }
+1 while wait > 0;
+P
+    "$turn" sh -c 'perl busy; true'
+    cpu=$(tail -1 turn/log | sed 's/.* cpu //; s/s$//')
+    check "log has the processor time of all its processes ($cpu s)" "$(awk "BEGIN { print ($cpu >= 2.9 && $cpu < 3.6) }")" 1
+    check "stats sums it up" "$("$turn" stats | grep -c "^1 commands since\|used .* processor threads\|  sh: .* in 1 commands")" 3
 }
 
 added() {
@@ -217,7 +228,7 @@ added() {
         }' "$turn"
 }
 
-parts=(crowd killed terminal messages nested broken busy order codes)
+parts=(crowd killed terminal messages nested broken busy order codes work)
 top=$(mktemp -d) && cd "$top" || exit 1
 trap 'chmod -R u+w "$top"; rm -rf "$top"' EXIT
 if [[ $1 ]]; then # One part, in the fresh folder.

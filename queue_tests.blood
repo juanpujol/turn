@@ -139,15 +139,15 @@ test "queue: log gets one line per command when it ends" {
         let started = std.sys.Clock.now()
         let early = std.sys.Fs.exists("$DIR/log") ?? true
         std.sys.Clock.Test.advance(std.time.seconds(3))
-        a.finish(DIR, started, 7, "")?
+        a.finish(DIR, started, 7, 8_250_000_000, "")?
         assert start is .Ok(word) && word == "go"
         assert !early
         assert !std.sys.Fs.exists(path)?
         let t = enter(DIR, .Terminal, "b secret", "zsh < kitty")?
-        t.finish(DIR, std.sys.Clock.now(), 0, "zsh < kitty")?
+        t.finish(DIR, std.sys.Clock.now(), 0, 0, "zsh < kitty")?
         assert std.sys.Fs.read_text("$DIR/log")?.lines() == [
-            "1970-01-01T00:00:05Z ci a waited 2s ran 3s exit 7",
-            "1970-01-01T00:00:10Z terminal b waited 0s ran 0s exit 0: zsh < kitty",
+            "1970-01-01T00:00:05Z ci a waited 2.0s ran 3.0s exit 7 cpu 8.2s",
+            "1970-01-01T00:00:10Z terminal b waited 0.0s ran 0.0s exit 0 cpu 0.0s: zsh < kitty",
         ]
     }
 }
@@ -197,7 +197,7 @@ test "queue: a command that ends while the lock is busy keeps its ticket and hea
         let start = try told(a)
         let started = std.sys.Clock.now()
         let busy = try std.sys.Fs.lock_path_within("$DIR/queue", std.time.seconds(1))
-        let end = try a.finish(DIR, started, 0, "")
+        let end = try a.finish(DIR, started, 0, 0, "")
         if move busy is .Ok(b) { b.release() }
         assert start is .Ok(_)
         assert end is .Err(e) && e.kind is .TimedOut

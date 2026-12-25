@@ -1,7 +1,9 @@
-/// What differs between Linux and macOS: a user's own runtime folder, and the parents of a process.
+/// What only the system knows: a user's own runtime folder, the parents of a process and the processor
+/// time of a command. The first two differ between Linux and macOS.
 namespace turn
 
-pub extern service Mac {
+pub extern service System {
+    fn getrusage(who: i32, @ptr mut into: [u64]) -> i32 = "getrusage";
     @target(os: "macos")
     fn confstr(name: i32, @ptr mut into: [u8], size: u64) -> u64 = "confstr";
     @target(os: "macos")
@@ -12,28 +14,30 @@ pub extern service Mac {
 const USER_TEMP_DIR: i32 = 65537
 /// `PROC_PIDT_SHORTBSDINFO`, which also answers for processes of other users.
 const SHORT_INFO: i32 = 13
+/// `RUSAGE_CHILDREN`.
+const CHILDREN: i32 = -1
 
 /// What the system tells of one process. All empty when it is gone.
 struct Process { parent: str = "", name: str = "" }
 
 /// The queue folder, or "" when the system does not say which is the user's own.
-pub fn folder() -> str needs { std.sys.Fs, std.sys.Env, Mac } {
+pub fn folder() -> str needs { std.sys.Fs, std.sys.Env, System } {
     let base = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? user_folder()
     if base.is_empty() { "" } else { "$base/turn" }
 }
 
-priv fn user_folder() -> str needs { std.sys.Fs, Mac } {
+priv fn user_folder() -> str needs { std.sys.Fs, System } {
     if std.os.target() is .MacOs {
         let path: [u8; 1024] = [0; 1024]
         // The size it needs, 0 when it fails.
-        let size = Mac.confstr(USER_TEMP_DIR, mut path, 1024)
+        let size = System.confstr(USER_TEMP_DIR, mut path, 1024)
         return if size > 0 && size <= 1024 { text(path) } else { "" }
     }
     "/run/user/${field(status_of("self"), "Uid:")}"
 }
 
 /// The names of all parent processes, nearest first.
-pub fn parents() -> Vec<str> needs { std.sys.Fs, std.sys.Process, Mac } {
+pub fn parents() -> Vec<str> needs { std.sys.Fs, std.sys.Process, System } {
     let names: Vec<str> = []
     let p = process("self")
     while p.parent != "" && p.parent != "0" {
@@ -44,17 +48,26 @@ pub fn parents() -> Vec<str> needs { std.sys.Fs, std.sys.Process, Mac } {
 }
 
 /// `pid` can be "self": on Linux /proc can belong to an outer namespace, where our own number is another process.
-priv fn process(pid: str) -> Process needs { std.sys.Fs, std.sys.Process, Mac } {
+priv fn process(pid: str) -> Process needs { std.sys.Fs, std.sys.Process, System } {
     if std.os.target() is .MacOs {
         // `struct proc_bsdshortinfo`: the parent is the second u32, the name is in bytes 16 to 32.
         let info: [u8; 64] = [0; 64]
         let number = std.num.parse_i64(pid) ?? std.sys.Process.pid().to_i64()
-        if Mac.proc_pidinfo(number.to_i32(), SHORT_INFO, 0, mut info) != 64 { return Process {} }
+        if System.proc_pidinfo(number.to_i32(), SHORT_INFO, 0, mut info) != 64 { return Process {} }
         let parent = info[4].to_u64() | info[5].to_u64() << 8 | info[6].to_u64() << 16 | info[7].to_u64() << 24
         return Process { parent: "$parent", name: text(info[16..32]).replace("\n", " ") }
     }
     let status = status_of(pid)
     Process { parent: field(status, "PPid:"), name: field(status, "Name:") }
+}
+
+/// The processor time of the command that ended, with all it started and waited for, in nanoseconds.
+pub fn used() -> u64 needs { System } {
+    // `struct rusage`: seconds and microseconds in programs, then in the system. macOS fills only half
+    // of the word for microseconds.
+    let words: [u64; 18] = [0; 18]
+    if System.getrusage(CHILDREN, mut words) != 0 { return 0 }
+    (words[0] + words[2]) * 1_000_000_000 + ((words[1] & 0xffff_ffff) + (words[3] & 0xffff_ffff)) * 1000
 }
 
 /// The bytes before the first zero.

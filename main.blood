@@ -1,16 +1,17 @@
-/// `turn <command>` waits for its turn and runs the command; `turn status` shows the queue.
+/// `turn <command>` waits for its turn and runs the command; `turn status` shows the queue and
+/// `turn stats` sums up the log.
 namespace turn
 
-const USAGE: str = "turn <command>   wait for a place, then run the command\nturn status      what runs and what waits"
+const USAGE: str = "turn <command>   wait for a place, then run the command\nturn status      what runs and what waits\nturn stats       what ran, how long it waited and what it used"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Mac } {
+    provide { std.sys.Host, System } {
         let args = std.os.args()
         if args.is_empty() {
             say(USAGE)
             return 2
         }
-        if args.len() == 1 && args[0] == "status" { return show_status() }
+        if args.len() == 1 && (args[0] == "status" || args[0] == "stats") { return show(args[0]) }
         let above = parents()
         // Inside a job: waiting for a place that this same job holds would never end.
         if above.contains("turn") { return run(args) }
@@ -25,7 +26,7 @@ pub fn main() -> u8 {
         let started = std.sys.Clock.now()
         let code = run(args)
         if move place is .Some(p) {
-            p.finish(dir, started, code, from) catch { e => warn("no line in log", e) }
+            p.finish(dir, started, code, used(), from) catch { e => warn("no line in log", e) }
         }
         code
     }
@@ -42,13 +43,13 @@ priv fn warn(what: str, e: std.sys.IoError) needs { std.sys.Stdio } {
     say("turn: $what: $why")
 }
 
-priv fn show_status() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Mac } {
+priv fn show(what: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, System } {
     try {
-        std.sys.Stdio.write_out(status(folder())?)?
+        std.sys.Stdio.write_out(if what == "status" { status(folder())? } else { stats(history(folder())?) })?
         0
     } catch {
         e => {
-            say("turn: $e")
+            warn("no $what", e)
             1
         }
     }

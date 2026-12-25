@@ -62,7 +62,7 @@ pub fn enter(dir: str, kind: Kind, command: str, from: str) -> Place
 }
 
 /// Gives the place back and writes the command's line in `log`.
-pub fn Place.finish(move p: Place, dir: str, started: u64, code: u8, from: str)
+pub fn Place.finish(move p: Place, dir: str, started: u64, code: u8, cpu: u64, from: str)
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let Place { arrived, file } = move p
     defer std.sys.Fs.close_quiet(move file)
@@ -73,7 +73,7 @@ pub fn Place.finish(move p: Place, dir: str, started: u64, code: u8, from: str)
     let .Some(t) = read(file, arrived)? else { fail std.sys.io(.Invalid, path) }
     std.sys.Fs.remove(path)?
     let parents = if t.kind == .Terminal { ": $from" } else { "" }
-    log(dir, t, "waited ${seconds(t.age(started))} ran ${seconds(ended.saturating_sub(started))} exit $code$parents")?
+    log(dir, t, "waited ${tenths(t.age(started))} ran ${tenths(ended.saturating_sub(started))} exit $code cpu ${tenths(cpu)}$parents")?
 }
 
 /// Gives the place back without a word, as the end of the process does.
@@ -167,10 +167,24 @@ priv fn parse(arrived: u64, text: str) -> Option<Ticket> {
     .Some(Ticket { arrived, kind, running, command: text[end + 1..].clone() })
 }
 
+/// What is in `log`, "" when there is none.
+pub fn history(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open("$dir/log", .ReadNonBlockNoFollow) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return "",
+        _ => ?,
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, 0, std.sys.Fs.size(file)?, mut bytes)?
+    std.text.from_utf8_lossy(bytes)
+}
+
 /// The name of the program that `t` runs, without its folder and arguments: those can hold secrets.
 priv fn program(t: Ticket) -> str { std.path.file_name(t.command.split(" ")[0]) ?? "?" }
 
 priv fn seconds(ns: u64) -> str { "${ns / 1_000_000_000}s" }
+
+pub fn tenths(ns: u64) -> str { "${ns / 1_000_000_000}.${ns / 100_000_000 % 10}s" }
 
 /// Adds the line for `t`: when it arrived, its kind, its program and `what` became of it.
 priv fn log(dir: str, t: Ticket, what: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {

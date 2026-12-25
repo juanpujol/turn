@@ -15,6 +15,7 @@ Then put `turn` in front of a heavy command:
 ```sh
 turn npm test
 turn status
+turn stats
 ```
 
 To update, run the first line again. To remove it, delete `~/.local/bin/turn`.
@@ -34,7 +35,7 @@ It installs the program, checks that it works, and tells your agents to use it f
 
 ![Eight coding agents fight for one processor, and all of them miss a time limit. With turn each gets a number, they work one after the other, and none misses it.](film/turn.gif)
 
-`turn <command>` waits until there is room, runs the command untouched, and frees its place. `turn status` shows what runs and what waits.
+`turn <command>` waits until there is room, runs the command untouched, and frees its place. `turn status` shows what runs and what waits, and `turn stats` what ran so far, how long it waited and which programs used the processor most.
 
 ## Why
 
@@ -71,16 +72,21 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 `log` in the queue folder gets one line per command when it ends. The time is when it arrived; it began to run after the seconds it waited.
 
 ```
-2026-12-25T15:44:25Z check bun waited 12s ran 48s exit 0
-2026-12-25T15:44:31Z terminal pnpm waited 0s ran 3s exit 1: zsh < kitty
+2026-12-25T15:44:25Z check bun waited 12.4s ran 48.1s exit 0 cpu 131.7s
+2026-12-25T15:44:31Z terminal pnpm waited 0.0s ran 3.2s exit 1 cpu 4.0s: zsh < kitty
 2026-12-25T15:45:02Z other git stopped waiting within 75s
 2026-12-25T15:46:10Z other bun ended unseen within 90s
 ```
 
+- `cpu` is the processor time of the command and of all processes it waited for. More than `ran` means that it used several processor threads. Work that it hands to a service, such as a container, is not in it.
 - After a `terminal` command that ended normally come its parent programs.
 - The last two are for a `turn` that was killed or found the queue broken, so nobody told the queue how it ended. The next `turn` that looks writes them, and the time is the most it can have been. Its command may still be running.
 - The log is for measuring, not for keeping books: a line that cannot be written is lost.
 - Commands inside a job and commands that ran without a place get no line of their own.
+
+## Does it help you?
+
+`turn stats` shows what goes through the queue. How slow the computer feels to everything else is a different question: `./probe.sh LABEL >>probe.log` times one small fixed job. Run it every few minutes, with and without `turn`, and compare.
 
 ## Build it yourself
 
