@@ -8,7 +8,7 @@ Nobody learns anything. Agents and CI run the same commands as today; each proje
 
 ## Rules
 1. Commands whose input is a terminal run at once and take no place. The caller names the rest with `TURN`: `merge` goes first, then `check`, then everything else, `ci` included. Equal ones go first come, first served. After 10 minutes of waiting a command goes ahead of all ranks, oldest first.
-2. Two commands may always run; with fewer than 16 processor threads one of them must be `ci`. One more starts only while the processor has room: at least half of it was idle for two seconds, and no command started in that time. A computer has one place, and one more for every eight processor threads, at least two; the last one is only for `TURN=ci`. The second needs no room, because a long command would else hold up all the short ones for as long as work outside the queue keeps the processor busy. The `CI` variable is not read: agents set it to avoid prompts.
+2. Two commands may always run; with fewer than 16 processor threads one of them must be `ci`. Each further one starts only after two seconds or more in which the processor was at least half idle on average and no command started. A computer has one place, and one more for every eight processor threads, at least two; the last one is only for `TURN=ci`. The second needs no room, because a long command would else hold up all the short ones for as long as work outside the queue keeps the processor busy. The `CI` variable is not read: agents set it to avoid prompts.
 3. A command inside a job never waits: if any parent process it can see is `turn`, it runs at once. An environment variable would not do, because some build tools drop the ones they do not know.
 4. A crash, a kill or a closed terminal frees the place at once. After `kill -9` on `turn` itself its command runs on without a place.
 5. The command runs untouched: same input, output, exit code and Ctrl+C.
@@ -19,7 +19,7 @@ Nobody learns anything. Agents and CI run the same commands as today; each proje
 - Each waiter asks "is it me?" four times a second. `turn` stays the parent of the command, so leftover children never keep a place.
 - While waiting: one line on stderr at the start and one when the number ahead changes.
 - `log` in the same folder gets one line per command when it ends: when it arrived, rank, program name, seconds waited, seconds run and exit code, or that it stopped waiting or ended unseen. For terminal commands also the parent programs, so an agent that gets in that way can be seen.
-- "Who goes next" is one pure function, apart from files, time and processes. Blood's `verify` checks it in every reachable state: never more jobs than places, never a third one without room, never a lost place, nobody waits forever. Whether there is room can change at any moment in that check.
+- "Who goes next" is one pure function, apart from files, time and processes. Blood's `verify` checks it in every state that four commands can reach with 2, 3 and 4 places: never more jobs than places, never a third one without room, never a lost place, and nobody waits forever as long as jobs end and waiters keep asking. Whether there is room can change at any moment in that check.
 - Tests replace the clock and the file system.
 - Linux and macOS. What differs between them is in one file, `system.blood`.
 - One pinned Blood version.

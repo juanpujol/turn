@@ -21,6 +21,15 @@ priv fn hold() -> Place needs { std.sys.Fs, std.sys.Clock, Processor } fails { s
 priv layer Quiet: Processor needs { std.sys.Clock } { fn load() -> Load { Load { idle: std.sys.Clock.now(), all: std.sys.Clock.now(), threads: 32 } } }
 priv layer Full: Processor needs { std.sys.Clock } { fn load() -> Load { Load { all: std.sys.Clock.now(), threads: 32 } } }
 
+/// Idle processors that take a millisecond to answer and have 16 threads, and only 8 from 7.004 s on.
+priv layer Shrinks: Processor needs { std.sys.Clock, std.sys.Clock.TestControl } {
+    fn load() -> Load {
+        let now = std.sys.Clock.now()
+        std.sys.Clock.Test.advance(std.time.millis(1))
+        Load { idle: now, all: now, threads: if now < 7_004_000_000 { 16 } else { 8 } }
+    }
+}
+
 /// Only counts its threads.
 priv layer Threads(n: u64): Processor { fn load() -> Load { Load { threads: n } } }
 
@@ -289,6 +298,23 @@ test "queue: without room no third goes" {
 
 test "queue: numbers that come late open nothing" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Late } { assert looks_until_open(0)? == (0, 0) }
+}
+
+test "queue: no third goes when the places shrink to two" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Shrinks } {
+        begin()?
+        let x = hold()?
+        defer x.leave()
+        let y = hold()?
+        defer y.leave()
+        let z = enter(DIR, .Ci, "z", "")?
+        defer z.leave()
+        // The second look counts its places just before 7.004 s and hears of the processor just after.
+        for _ in 0..3 {
+            assert told(z)? == "0 ahead of me, x, x"
+            std.sys.Clock.Test.advance(std.time.seconds(2))
+        }
+    }
 }
 
 test "queue: trouble with the shared look opens nothing and lets nobody past" {

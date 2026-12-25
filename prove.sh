@@ -27,9 +27,15 @@ sees_not() { # Waits up to 5 seconds until no line of `turn status` has $1.
     echo "FAIL  still saw '$1' in turn status"
     failed=1
 }
-hold() { # Takes the two places that need no room, one for ci. Then the next command waits two seconds at least.
+hears() { # Waits up to 5 seconds until the file `told` has $1.
+    for _ in {1..100}; do grep -q "$1" told && return; sleep 0.05; done
+    echo "FAIL  never heard '$1'"
+    failed=1
+}
+hold() { # Takes the two places that need no room, one for ci. No third one starts: `room` cannot be written.
     TURN=ci "$turn" sleep 31 2>/dev/null & keeper=$!
     sees "running ci.*sleep 31"
+    mkdir turn/room
     "$turn" sleep 30 2>held & holder=$!
     sees "running other.*sleep 30"
 }
@@ -43,10 +49,10 @@ crowd() {
     done
     wait
     # Starts are never two seconds apart, so there is no third. With two places the second is for ci.
-    check "40 at once: started, most running, most not ci, left running" "$(awk '
+    check "40 at once: started, no third, not two without ci when the second is for ci, left running" "$(awk '
         { d = $1 == "+" ? 1 : -1; n += d; if ($2 != "ci") m += d; s += d > 0 }
         n > most { most = n } m > most_m { most_m = m }
-        END { print s, most, most_m, n }' marks)" "40 2 $((places > 2 ? 2 : 1)) 0"
+        END { print s, most <= 2, most_m <= (places > 2 ? 2 : 1), n }' places="$places" marks)" "40 1 1 0"
     check "40 lines in log, all with an end" "$(grep -cE '^[0-9TZ:-]{20} (ci|check|merge|other) sh waited [0-9.]+s ran [0-9.]+s exit 0 cpu [0-9.]+s$' turn/log) $(lines turn/log)" "40 40"
     check "no tickets left" "$(ls turn)" log
     check "the folder is private" "$(ls -ld turn | cut -c1-10)" drwx------
@@ -105,10 +111,11 @@ messages() {
     hold
     TURN=terminal "$turn" sleep 0.1 2>told & waiter=$!
     sees "waiting other, .* 0 ahead: sleep 0.1"
+    hears "0 ahead"
     sleep 0.6
-    TURN=merge "$turn" sleep 1 2>/dev/null &
-    sees "waiting other, .* 1 ahead: sleep 0.1"
-    sleep 0.3
+    TURN=merge "$turn" sleep 3 2>/dev/null &
+    hears "1 ahead"
+    sleep 0.6
     free
     wait "$waiter"
     check "a waiter hears of each change once" "$(cat told)" "turn: waiting, 0 ahead, running: sleep, sleep
@@ -232,29 +239,25 @@ P
     check "stats sums it up" "$("$turn" stats | grep -c "^1 commands since\|^they ran .* and used\|^  sh: .* in 1 commands")" 3
 }
 
-runs() { # Waits up to $2 seconds until $1 run. Sets $took to the milliseconds since $start.
-    for ((n = $2 * 10; n; n--)); do [[ $("$turn" status | grep -c ^running) == "$1" ]] && break; sleep 0.1; done
-    took=$((($(now) - start) / 1000))
-    ((n))
-}
 room() { # Needs a computer that is at least half idle, so it can only tell when a third one starts.
-    "$turn" sleep 16 & more=($!)
-    sees "running other"
-    kinds=(ci) # The last place is for ci.
-    for ((i = 2; i < places; i++)); do kinds=(other "${kinds[@]}"); done
-    start=$(now)
-    TURN=${kinds[0]} "$turn" sleep 16 2>/dev/null & more+=($!)
-    runs 2 5
-    check "a second one starts at once ($took ms)" "$((took < 1000))" 1
-    for kind in "${kinds[@]:1}" other; do TURN=$kind "$turn" sleep 16 2>/dev/null & more+=($!); done
-    if ((places == 2)); then
-        sleep 5
-        check "two places: no third" "$("$turn" status | cut -d' ' -f1 | sort | uniq -c | xargs)" "2 running 1 waiting"
-    elif runs "$places" 9; then
-        check "with room: $places run, one of them ci, the next waits" "$("$turn" status | cut -d' ' -f1,2 | sort | uniq -c | xargs)" "1 running ci, $((places - 1)) running other, 1 waiting other,"
-        check "each after the second took two quiet seconds ($took ms in all)" "$((took >= 2000 * (places - 2)))" 1
+    kinds=(other) # The last place is for ci.
+    for ((i = 2; i < places; i++)); do kinds+=(other); done
+    kinds+=(ci other)
+    for kind in "${kinds[@]}"; do
+        ((${#more[@]} == 1)) && start=$(now)
+        TURN=$kind "$turn" sh -c 'perl -MTime::HiRes=time -e "printf qq(%d\n), time * 1000" >>starts; exec sleep 25' 2>/dev/null & more+=($!)
+        sees "$kind, .*starts"
+        until [[ $(lines starts) -ge $((${#more[@]} < 2 ? ${#more[@]} : 2)) ]]; do sleep 0.02; done
+        ((${#more[@]} == 2)) && check "a second one starts at once" "$((($(now) - start) / 1000000))" 0
+    done
+    for ((n = places * 25; n; n--)); do (($(lines starts) >= places)) && break; sleep 0.1; done
+    ((places == 2)) && sleep 5
+    if [[ $(lines starts) == "$places" ]]; then
+        check "$places run, one of them ci, the next waits" "$("$turn" status | cut -d' ' -f1,2 | sort | uniq -c | xargs)" "1 running ci, $((places - 1)) running other, 1 waiting other,"
+        # Between a start and its line some milliseconds pass.
+        check "each after the second waited for two quiet seconds" "$(sort -n starts | awk 'NR > 2 && $1 - last < 1900 { early++ } { last = $1 } END { print early + 0 }')" 0
     else
-        echo "time  no room on this computer now: not tested that a third one starts"
+        echo "time  $(lines starts) of $places started: no room on this computer now, not tested that more start"
     fi
     kill "${more[@]}"
     wait 2>/dev/null

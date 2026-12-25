@@ -68,7 +68,7 @@ pub fn next(tickets: Vec<Ticket>, now: u64, places: u64, room: bool) -> Option<u
     if first is .Some(f) { .Some(tickets[f].arrived) } else { .None }
 }
 
-/// How long the processor must have had room for a third one or a later one, with no command starting.
+/// How long the processor must have had room for a third command or a later one, with none starting.
 pub const QUIET_NS: u64 = 2_000_000_000
 
 /// How long an answer about the processor counts: every waiter looks once in that time.
@@ -79,18 +79,18 @@ pub const FRESH_NS: u64 = 500_000_000
 @derive(Copy)
 pub struct Load { pub idle: u64 = 0, pub all: u64 = 0, pub threads: u64 = 0 }
 
-/// The last look at the processor, shared by all waiters, and whether it had room.
+/// The last look at the processor, shared by all waiters, and how many places are open since then.
 /// It is thrown away whenever a command starts, since that one may not work at full speed yet.
 @derive(Copy, Eq)
-pub struct Watch { pub at: u64, pub idle: u64, pub all: u64, pub room: bool = false }
+pub struct Watch { pub at: u64, pub idle: u64, pub all: u64, pub open: u64 = 1 }
 
 /// Whether it is time to look again.
 pub fn Watch.due(w: Watch, now: u64) -> bool { now < w.at || now - w.at >= QUIET_NS }
 
-/// Whether there is room at `now`, before the next look.
-pub fn Watch.room_at(w: Watch, now: u64) -> bool { w.room && now >= w.at && now - w.at <= FRESH_NS }
+/// The places that are open at `now`, before the next look.
+pub fn Watch.open_at(w: Watch, now: u64) -> u64 { if now >= w.at && now - w.at <= FRESH_NS { w.open } else { 1 } }
 
-/// A new look at the processor. It has room when it was at least half idle since the last one;
+/// A new look at the processor. All places are open when it was at least half idle since the last one;
 /// after a long gap that says nothing about now.
 pub fn watch(last: Option<Watch>, now: u64, load: Load) -> Watch {
     let w = Watch { at: now, idle: load.idle, all: load.all }
@@ -98,6 +98,6 @@ pub fn watch(last: Option<Watch>, now: u64, load: Load) -> Watch {
     if now < old.at + QUIET_NS || now >= old.at + 2 * QUIET_NS { return w }
     let all = load.all.saturating_sub(old.all)
     let idle = load.idle.saturating_sub(old.idle)
-    w.room = old.all > 0 && all > 0 && idle * 2 >= all
+    if old.all > 0 && all > 0 && idle * 2 >= all { w.open = places(load.threads) }
     w
 }

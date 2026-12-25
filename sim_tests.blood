@@ -59,6 +59,8 @@ priv struct Life {
     /// seconds at that moment.
     let_go: Option<u64> = .None
     blurry: bool = false
+    /// How many others had a place at that moment.
+    beside: u64 = 0
     /// What its clock showed when it last began to ask for the lock of the queue.
     asked: u64 = 0
     /// It gave its place back and heard of no error.
@@ -234,11 +236,7 @@ priv fn Planet.begin(mut p: Planet, me: u64, placed: bool) -> bool {
     if !placed && !p.jobs[me].excused { p.breaks("$me runs without a place for no reason") }
     if placed && kind != .Terminal {
         let (all, not_ci) = p.running()
-        let before = p.jobs.count({ j => j.runs < 2 && !j.dead && j.kind != .Terminal && match j.stage {
-            .Asking => (j.let_go ?? NEVER) < from,
-            .Running => j.placed && (j.let_go ?? j.began) < from,
-            _ => false,
-        } })
+        let before = if p.jobs[me].let_go is .Some(_) { p.jobs[me].beside } else { p.beside(me) }
         if all > p.places() { p.breaks("$me is one more than there are places") }
         if not_ci >= p.places() { p.breaks("$me takes the place that is for ci") }
         let blurry = if p.jobs[me].let_go is .Some(_) { p.jobs[me].blurry } else { p.blurry() }
@@ -250,6 +248,17 @@ priv fn Planet.begin(mut p: Planet, me: u64, placed: bool) -> bool {
     p.cores.start(me, p.jobs[me].want, p.jobs[me].alone)
     p.mark()
     true
+}
+
+/// How many others were let go and still have their place.
+priv fn Planet.beside(p: Planet, me: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..p.jobs.len() {
+        let j = p.jobs[i]
+        if i == me || j.dead || j.kind == .Terminal { continue }
+        if (j.stage == .Asking && j.let_go is .Some(_)) || (j.stage == .Running && j.placed) { n += 1 }
+    }
+    n
 }
 
 /// Whether `turn` may be wrong about two quiet seconds now.
@@ -370,6 +379,10 @@ priv layer Files(me: u64): std.sim.Disk needs { std.sim.Disk, World } {
             if op is .Remove { .. } && path == "$HOME/room" {
                 p.jobs[me].let_go = .Some(p.now())
                 p.jobs[me].blurry = p.blurry()
+                p.jobs[me].beside = p.beside(me)
+                // The next one has to look first, also when this one dies before its command starts.
+                p.free = p.now()
+                p.roomy = p.now()
                 p.starts.push((me, p.now()))
                 // What was wrong there goes with it, or else begins now.
                 p.blurred = if fault { .Some(p.now()) } else { .None }

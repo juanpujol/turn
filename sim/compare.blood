@@ -185,18 +185,18 @@ fn replay(all: Vec<Command>, threads: u64, outside: u64, seed: u64, mut score: S
         for w in mut waiters {
             if w.looks > at { continue }
             let c = commands[w.id]
-            // As in `look` and `has_room`.
+            // As in `look` and `shared_look`.
             let running = tickets.count({ t => t.running && t.kind != .Terminal })
-            let has_room = false
+            let open: u64 = 1
             if running > 1 {
                 let load = Load { idle: cores.idle / 10_000_000, all: at * threads / 10_000_000, threads }
-                if room is .Some(last) && !last.due(at) { has_room = last.room_at(at) } else {
+                if room is .Some(last) && !last.due(at) { open = last.open_at(at) } else {
                     let new = watch(room, at, load)
-                    has_room = new.room
+                    open = new.open
                     room = .Some(new)
                 }
             }
-            if c.kind != .Terminal && next(tickets, at, places(threads), has_room) != .Some(c.arrives) {
+            if c.kind != .Terminal && next(tickets, at, places(threads), open > running) != .Some(c.arrives) {
                 w.looks = at + LOOK
                 continue
             }

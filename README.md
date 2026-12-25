@@ -59,13 +59,13 @@ TURN=check turn pnpm typecheck
 turn status
 ```
 
-**The rule:** two commands may always run, and one more starts only after two seconds in which at least half of the processor was idle and no other command started. On a computer with fewer than 16 threads one of the two must be a `ci` command.
+**The rule:** two commands may always run, and each further one starts only after two seconds or more in which the processor was at least half idle on average and no other command started. On a computer with fewer than 16 threads one of the two must be a `ci` command.
 
-- **Places:** a computer has one place, and one more for every eight processor threads, but at least two. That makes two places with 8 threads, three with 16 and five with 32. More never run.
+- **Places:** a computer has one place, and one more for every eight processor threads, but at least two. That makes two places with 8 threads, three with 16 and five with 32. No more than that ever hold a place.
 - **The last place is only for `ci`.** With fewer than 16 threads that is the second one.
 - **Rank:** `TURN` says who goes first: `merge`, then `check`, then everything else, `ci` included. Equal ones go first come, first served. After 10 minutes of waiting a command goes ahead of all ranks.
 - **Work outside the queue** holds back the third command and later ones, never the first two. What already runs goes on.
-- Commands whose input is a terminal, and commands inside a job, run at once.
+- Commands whose input is a terminal, and commands inside a job, run at once and take no place.
 
 A missing command returns 127, one that cannot start 126, and death by a signal 128 + the signal.
 
@@ -118,7 +118,7 @@ blood build turn.main -o ./turn
 ## Limits
 
 - Arguments and variables that are not valid UTF-8 reach the command damaged. This comes from Blood.
-- Containers that share a queue must see the computer's clock and processor numbers, as they usually do. One that is shown its own needs a queue of its own.
+- Containers that share a queue must see the computer's clock and processor numbers, as they usually do. One that is shown its own, or none, needs a queue of its own: when waiters count different numbers of places, one can stay empty until the next command ends.
 - A waiter that is paused (`kill -STOP`) keeps its turn, so others can wait behind it.
 - Someone who deletes the queue folder, or deletes or damages a ticket, while its command runs makes the queue forget that command, so too many can run until it ends.
 - A command in a container, or in a sandbox that hides its parent processes, cannot see a `turn` outside it. Put `turn` inside only, or the inner one waits for the outer one.

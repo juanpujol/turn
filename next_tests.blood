@@ -45,20 +45,20 @@ test "next: after ten minutes a waiter goes ahead of all ranks, oldest first" {
     assert next([waits(PATIENCE_NS, .Merge)], 0, 2, false) == .Some(PATIENCE_NS)
 }
 
-test "watch: there is room when half of the processor was idle since the last look, two to four seconds ago" {
+test "watch: places open when half of the processor was idle since the last look, two to four seconds ago" {
     let s: u64 = 1_000_000_000
     let first = watch(.None, 10 * s, Load { idle: 500, all: 1000, threads: 16 })
-    assert !first.room && !first.due(11 * s) && first.due(12 * s)
-    assert watch(.Some(first), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).room
-    assert !watch(.Some(first), 12 * s, Load { idle: 599, all: 1200, threads: 16 }).room
-    assert !watch(.Some(first), 14 * s, Load { idle: 900, all: 1400, threads: 16 }).room
+    assert first.open == 1 && !first.due(11 * s) && first.due(12 * s)
+    assert watch(.Some(first), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).open == 3
+    assert watch(.Some(first), 12 * s, Load { idle: 599, all: 1200, threads: 16 }).open == 1
+    assert watch(.Some(first), 14 * s, Load { idle: 900, all: 1400, threads: 16 }).open == 1
     // The system told nothing, once or twice, or started anew.
-    assert !watch(.Some(first), 12 * s, Load {}).room
-    assert !watch(.Some(watch(.None, 10 * s, Load {})), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).room
-    assert first.due(9 * s) && !watch(.Some(first), 9 * s, Load { idle: 1000, all: 1200, threads: 16 }).room
+    assert watch(.Some(first), 12 * s, Load {}).open == 1
+    assert watch(.Some(watch(.None, 10 * s, Load {})), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).open == 1
+    assert first.due(9 * s) && watch(.Some(first), 9 * s, Load { idle: 1000, all: 1200, threads: 16 }).open == 1
     // An answer counts for half a second.
-    let w = Watch { at: 10 * s, idle: 1, all: 1, room: true }
-    assert w.room_at(10 * s + FRESH_NS) && !w.room_at(10 * s + FRESH_NS + 1) && !w.room_at(9 * s)
+    let open = Watch { at: 10 * s, idle: 1, all: 1, open: 3 }
+    assert open.open_at(10 * s + FRESH_NS) == 3 && open.open_at(10 * s + FRESH_NS + 1) == 1 && open.open_at(9 * s) == 1
 }
 
 test "next: never more than the places, for many sizes" {

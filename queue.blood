@@ -7,7 +7,7 @@
 /// A command that ends removes its ticket and writes its line in `log`. For one whose owner is gone,
 /// whoever finds the ticket does both.
 ///
-/// `room` holds the last `Watch` while commands wait for a third place or a later one.
+/// `room` holds the last `Watch` while two or more run and others wait.
 namespace turn
 
 /// A command's own ticket, locked until `finish`, `leave` or the end of the process.
@@ -51,25 +51,28 @@ pub service Processor { fn load() -> Load }
 /// deleted, others may start too early in the next four seconds.
 priv fn stir(dir: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove("$dir/room") }
 
-/// Whether the processor has room for one more.
-priv fn has_room(dir: str) -> bool needs { std.sys.Fs, std.sys.Clock, Processor } fails { std.sys.IoError } {
+/// How many places are open while two or more run. Any trouble counts as no room.
+priv fn open_places(dir: str) -> u64 needs { std.sys.Fs, std.sys.Clock, Processor } {
+    try { shared_look(dir)? } catch { _ => 1 }
+}
+
+priv fn shared_look(dir: str) -> u64 needs { std.sys.Fs, std.sys.Clock, Processor } fails { std.sys.IoError } {
     let file = std.sys.Fs.open("$dir/room", .ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move file)
     let bytes = std.bytes.Bytes.new()
     let _ = std.sys.Fs.read_at(file, 0, 200, mut bytes)?
-    let words = std.text.from_utf8_lossy(bytes).split(" ")
     let n: Vec<u64> = []
-    for word in words { n.push(std.num.parse_u64(word) ?? 0) }
-    let last: Option<Watch> = if n.len() == 5 { .Some(Watch { at: n[0], idle: n[1], all: n[2], room: words[3] == "true" }) } else { .None }
+    for word in std.text.from_utf8_lossy(bytes).split(" ") { n.push(std.num.parse_u64(word) ?? 0) }
+    let last: Option<Watch> = if n.len() == 5 { .Some(Watch { at: n[0], idle: n[1], all: n[2], open: n[3] }) } else { .None }
     let asked = std.sys.Clock.now()
-    if last is .Some(w) && !w.due(asked) { return w.room_at(asked) }
+    if last is .Some(w) && !w.due(asked) { return w.open_at(asked) }
     let load = Processor.load()
     let now = std.sys.Clock.now()
     // An answer that took long does not say when it was true.
     let w = if now.saturating_sub(asked) > FRESH_NS { watch(.None, now, Load {}) } else { watch(last, now, load) }
     std.sys.Fs.truncate(file, 0)?
-    let _ = std.sys.Fs.write_at(file, 0, "${w.at} ${w.idle} ${w.all} ${w.room} ")?
-    w.room
+    let _ = std.sys.Fs.write_at(file, 0, "${w.at} ${w.idle} ${w.all} ${w.open} ")?
+    w.open
 }
 
 /// Gives a new command its ticket. `from` names the parents of a terminal command.
@@ -123,10 +126,10 @@ pub fn look(dir: str, me: Place) -> Look needs { std.sys.Fs, std.sys.Clock, Proc
         fail std.sys.io(.NotFound, "$dir/${me.arrived}")
     }
     let running = all.count({ t => t.running && t.kind != .Terminal })
-    // How many places there are matters from the second one on, and how busy the processor is from the third.
-    let threads = if running > 0 { Processor.load().threads } else { 0 }
-    let room = running > 1 && (try { has_room(dir)? } catch { _ => false })
-    if next(all, now, places(threads), room) == .Some(me.arrived) {
+    // The number of places matters from the second one on, and how busy the processor is from the third.
+    let places = places(if running > 0 { Processor.load().threads } else { 0 })
+    let room = running > 1 && open_places(dir) > running
+    if next(all, now, places, room) == .Some(me.arrived) {
         let _ = std.sys.Fs.write_at(me.file, 0, RUNS)?
         stir(dir)
         return .Go

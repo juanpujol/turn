@@ -7,7 +7,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org), vers
 ### Features
 
 - `TURN_NAME` gives a command a name of its own in the log
-- two commands may always run (below 16 processor threads one of them must be `ci`); more start only when the processor has room
+- two commands may always run (below 16 processor threads one of them must be `ci`); each further one starts only after two seconds or more in which the processor was at least half idle on average and no command started
 - the number of places follows from the computer: one, and one more for every eight processor threads, at least two; the last one is for `ci`
 
 ## [0.2.0](https://github.com/juanpujol/turn/compare/v0.1.0...v0.2.0) (2026-12-25)
