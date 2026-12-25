@@ -32,13 +32,13 @@ It installs the program, checks that it works, and tells your agents to use it f
 
 ## What it does
 
-![Eight jobs at once all miss a time limit. Through turn they run one after the other and none does.](film/turn.gif)
+![Eight coding agents fight for one processor, and all of them miss a time limit. With turn each gets a number, they work one after the other, and none misses it.](film/turn.gif)
 
 `turn <command>` waits until there is room, runs the command untouched, and frees its place. `turn status` shows what runs and what waits.
 
 ## Why
 
-Coding agents, scripts and people start tests, type checks and builds on the same computer. When many run at once, each one gets slower, and tests fail on their time limits although nothing is wrong with them.
+Several coding agents work on the same computer, and each starts tests, type checks and builds whenever it wants. They fight for the same processor: every job gets slower, and tests fail on their time limits although nothing is wrong with them. `turn` makes the agents take turns.
 
 Eight equal jobs, each using every core of a 10-core laptop:
 
