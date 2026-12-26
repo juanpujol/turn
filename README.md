@@ -10,7 +10,7 @@ Commands with terminal input run at once. To try the queue in a terminal, run `t
 curl -fsSL https://raw.githubusercontent.com/juanpujol/turn/main/install.sh | sh
 ```
 
-The installer gets the latest release for Linux x86-64 or macOS 15+ on Apple silicon. It puts one program in `~/.local/bin`. No password or background service needed. Older releases may use different rules. To try the ones below, [build this revision](#build-it-yourself).
+The installer gets the latest full release for Linux x86-64 or macOS 15+ on Apple silicon. It puts one program in `~/.local/bin`. It needs no password and no background service. If you use a pre-release, the installer takes you back to the older full release.
 
 If the installer prints a PATH line, run it now. A noninteractive `bash -c` can skip both `.profile` and `.bashrc`. If an agent still cannot find `turn`, use `"$HOME/.local/bin/turn"` in its instructions.
 
@@ -31,7 +31,9 @@ Follow https://raw.githubusercontent.com/juanpujol/turn/main/SETUP.md and tell m
 
 ![Eight jobs miss their time limit when they all start together. With turn, each finishes within the limit.](film/turn.gif)
 
-When several jobs compete for every core, each can run so slowly that it times out. Two runs on a 10-core laptop compared eight equal jobs with and without the new rule.
+Several coding agents work on the same computer, and each starts tests, type checks and builds whenever it wants. They fight for the same processor: every job gets slower, and tests fail on their time limits although nothing is wrong with them. `turn` makes the agents take turns.
+
+We started eight equal jobs on a 10-core laptop, all at once and then through `turn`. The numbers are averages of two runs.
 
 | | All at once | With `turn` |
 |---|---|---|
@@ -40,7 +42,7 @@ When several jobs compete for every core, each can run so slowly that it times o
 | Average time until a job is done | 12.3 s | 8.1 s |
 | Whole batch | 12.3 s | 12.9 s |
 
-The 5 s limit starts when a job begins to run. The average includes the wait, as an agent's own deadline might. The whole batch took 0.6 s longer. Run `film/measure.sh` to compare on your computer.
+The 5 s limit starts when a job begins to run. The average includes the wait. If your agent's time limit also counts the wait, allow for it. The whole batch took 0.6 s longer. Run `film/measure.sh` to compare on your computer.
 
 ## Use
 
@@ -82,14 +84,14 @@ Give every agent the same writable `$XDG_RUNTIME_DIR/turn` folder. If `XDG_RUNTI
 - The second word is the rank, the third the program. Give a script a clearer name with `TURN_NAME=unit-tests turn bash step.sh`. Keep secrets out of names. They appear in the log, stats, status and wait messages.
 - `cpu` counts processor time for the command and the processes it waited for. It can exceed `ran` on several threads. It excludes work left running or handed to a service.
 - A completed `terminal` line ends with parent programs.
-- If `turn` dies or loses the queue, the next one to look records an upper bound on the time. The command may still be running.
+- If `turn` dies or loses the queue, the next `turn` writes the line. Its time is the longest it can have been. The command may still be running.
 - Nested commands and those that ran without a place get no line. Failed log writes are lost.
 
 To measure the effect on work outside the queue, run `./probe.sh LABEL >>probe.log` every few minutes, by turns with and without `turn`, and compare.
 
 ## Compare rules
 
-`sim/variants.sh [log]` compares rules on a simulated 16-thread processor. It runs a made-up day of mostly short commands and, if given a log, replays commands with positive processor time. All variants use the same ranks. For old logs the replay counts `merge` and `ci` as high, `check` as normal and `other` as low. Outside work comes and goes. It shows how long commands waited, how long demand exceeded capacity and how much slower a four-thread job like the probe might run if the load held steady.
+`sim/variants.sh [log]` compares rules on a simulated 16-thread processor. It runs a made-up day of mostly short commands and, if given a log, replays commands with positive processor time. All variants use the same ranks. For old logs the replay counts `merge` and `ci` as high, `check` as normal and `other` as low. Outside work comes and goes. It shows how long commands waited, how long the processor was too full, and a guess of how much slower a small job would run.
 
 The model guesses outside work and treats each command's average processor use as constant. It ignores memory, disk and time limits. Agents ask at the same times even if their earlier commands had to wait.
 
@@ -105,13 +107,13 @@ blood build turn.main -o ./turn
 ./prove.sh
 ```
 
-- `blood test` checks every state four commands can reach with 2, 3 and 4 places. The rule in `next.blood` keeps the last place for `high`, requires room for a third and fills usable places. Everyone gets a turn if jobs end, waiters keep asking and time passes. Separate tests check rank order, capacity and the reserved place. The last two checks cover 2 to 33 places.
+- `blood test` checks every state four commands can reach with 2, 3 and 4 places. It proves that the last place stays free for `high`, that a third command starts only when the processor has room, and that no place stays empty while a waiting command could use it. Everyone gets a turn as long as jobs end, waiters keep asking and time passes. The proof covers the rule only, not the files, locks and processes around it. Separate tests check rank order, capacity and the reserved place. The last two checks cover 2 to 33 places.
 - It also simulates 800 computers with up to ten commands each. It checks the queue under crashes, pauses, failed calls, late readings and clock jumps. To try more worlds run `blood test -k "sim: 100 worlds" --release --seeds 0:100`.
 - `prove.sh` tests real processes. Run `./prove.sh added` to measure overhead.
 
 ## Limits
 
-- The wait can be shorter than two seconds after a clock jump, a failure to delete `room` or a pause between admission and start. If the lock stays held for two seconds, others may run without a place.
+- The wait can be shorter than two seconds after a clock jump, a failure to delete the file `room`, or a `turn` that is paused just before it starts its command. If the lock stays held for two seconds, others may run without a place.
 - Wrap a whole pipeline once, as in `turn sh -c 'a | b'`. With `turn a | turn b`, the writer can fill the pipe while the reader waits for a place.
 - Keep the name `turn`. A command inside a job recognizes it by that name and would otherwise wait for its own job.
 - Arguments and variables that are not valid UTF-8 reach the command damaged. This comes from Blood.
@@ -133,6 +135,6 @@ blood build turn.main -o ./turn
 
 ## License
 
-[MIT](LICENSE). The ready-made Linux program contains [musl](https://musl.libc.org), also under MIT. The letters in the film come from JetBrains Mono, under the [SIL Open Font License](film/OFL.txt).
+[MIT](LICENSE). The ready-made programs contain parts of Blood and, on Linux, [musl](https://musl.libc.org), all under MIT: see [NOTICES](NOTICES), which comes with every release. The letters in the film come from JetBrains Mono, under the [SIL Open Font License](film/OFL.txt).
 
 Written in [Blood](https://github.com/anomalyco/blood). See [PLAN.md](PLAN.md) for the design.

@@ -6,7 +6,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org), vers
 
 ### Breaking changes
 
-- Update while nothing runs or waits.
+- Update while nothing runs or waits. Old and new versions count places differently, so a place can stay empty while both are in use.
 - Only `TURN=high` and `TURN=low` change the rank. All other values, including `merge`, `check` and `ci`, now mean normal. Replace `TURN=merge` and `TURN=ci` with `TURN=high` for work that should go first and may take the last place. Until you do, nobody uses the last place, and below 8 threads commands run one at a time. Drop `TURN=check`. Use `TURN=low` to go last. The log and `turn status` now say `high`, `normal` or `low` for queued commands.
 
 ### Features
@@ -20,6 +20,8 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org), vers
 - `turn` skips a message when stderr is full without changing the flags other writers share
 - a pipeline sees the end of output as soon as the command closes it
 - `turn` checks for cancellation before starting the command and keeps its exit code during cleanup
+- a value in a mistaken `turn KEY=value` no longer shows in the queue or the log
+- when the number of processor threads changes, the lower number of places counts
 - the installer waits for the full script and refuses to replace an unrelated program
 - `turn stats` skips a partial first line when it reads the end of a long log
 
