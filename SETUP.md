@@ -1,6 +1,6 @@
-# Setup, for coding agents
+# Set up turn for coding agents
 
-You are asked to install `turn` and set it up on this computer. `turn` puts heavy commands of all agents and scripts in one queue, so they do not slow each other down. Do these steps in order. Ask only where a step says so.
+`turn` queues long builds and tests when several agents share a computer. Skip quick jobs, interactive commands and servers. Commands with terminal input run at once.
 
 ## 1. Install
 
@@ -8,45 +8,47 @@ You are asked to install `turn` and set it up on this computer. `turn` puts heav
 f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/juanpujol/turn/main/install.sh -o "$f" && echo "$f"
 ```
 
-Only if the download succeeds, read the file at the printed path, then run it with `sh` and remove the temporary file. It puts one file in `~/.local/bin` and needs no password. If it says that there is no program for this system, stop and tell the user.
+Only if the download succeeds, read the file at the printed path, then run it with `sh` and remove the temporary file. It puts one file in `~/.local/bin` and needs no password. If it says there is no program for this system, stop and tell the user.
 
-## 2. Make every shell find it
+## 2. Check the path
 
-Scripts and agents often start shells that skip the usual startup files. Check with the user's shell, for example `zsh -c 'command -v turn'` or `bash -c 'command -v turn'`. If it is not found, show the user the line below and the file you would add it to (`~/.zshenv` for zsh, `~/.profile` and `~/.bashrc` for bash), and add it when they agree:
+If the installer prints the following line, run it now.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
+Check in a fresh agent command with `bash -c 'command -v turn'` or `zsh -c 'command -v turn'`. A noninteractive Bash can skip both `~/.profile` and `~/.bashrc`. If the agent cannot find the installed program, use `"$HOME/.local/bin/turn"` wherever the steps below call `turn`, including inside the quoted command in step 4. Ask before changing any shell startup file.
+
 ## 3. Tell the agents
 
-Find the instructions file that you read in every project, such as a global `AGENTS.md` or `CLAUDE.md` in your settings folder. Look for such files for the other coding agents on this computer too. Show the user the text below and the files you would change. Ask first and add the text once to each file they approve. Leave project files and scripts alone.
+Find each agent's global instructions file, such as `AGENTS.md` or `CLAUDE.md` in its settings folder. Show the user the paths and the text below. Ask before adding it. Create missing files only where approved and add the text once. Leave project files and scripts alone.
 
 ```md
 ## Heavy commands
 
-Put `turn` in front of every command that usually works for more than about five seconds: test suites, type checks, linters, builds, package installs, and `git commit` or `git push` when their hooks run such checks. Example: `turn npm test`.
+Put `turn` in front of commands that usually run for more than five seconds, including test suites, type checks, linters, builds, package installs and Git commands with heavy hooks.
 
-- It waits for a free place and then runs the command unchanged. Waiting is normal. Never leave `turn` out to skip the line.
+- For example, use `turn npm test`. In a terminal, use `turn npm test </dev/null` for noninteractive tests.
+- Waiting is normal and counts against your own time limit. For long commands, run in the background and wait for them to finish. Never leave out `turn` to skip the line.
 - Wrap a pipeline once with `turn sh -c 'a | b'`. Wrapping each part can leave them waiting for each other.
 - Leave `TURN` unset. Use `TURN=high` or `TURN=low` only when the user asks for it.
-- Waiting counts against your time limit for a command. Run it in the background and wait for it to end. A command that is cut off loses its place.
-- Never use it for short commands, or for commands that do not end, such as servers and watchers.
+- Skip short or interactive commands, servers and watchers.
 - `turn status` shows what runs and what waits.
 ```
 
 ## 4. Check
 
-Run this the way you normally run commands:
+Run this in the foreground, the way you normally run commands. Look for the line for this `sh` command.
 
 ```sh
-turn sleep 3 & sleep 1; turn status; wait
+turn sh -c 'turn status'
 ```
 
-- `running normal`: it works.
-- `running terminal`: your commands have a terminal as input, and `turn` lets those pass without waiting. Ask before adding `</dev/null` to the example in step 3, as in `turn npm test </dev/null`.
-- `running without a place`: you may not write to the queue folder, often because of a sandbox. Tell the user which folder the message names.
+- `running normal` means the command used the queue. Older versions say `running other`.
+- `running terminal` means the command skipped the queue. Try `turn sh -c 'turn status' </dev/null` to check the example in step 3.
+- `running without a place` can mean a sandbox blocks the queue folder. Tell the user which folder the message names. All agents need the same writable folder.
 
 ## 5. Report
 
-Tell the user in a few lines what you installed, which files you changed, and that agents that are already open must be restarted to read the new text. To undo it all, delete `~/.local/bin/turn`, the text added in step 3 and the line from step 2 if you added it.
+Tell the user what you installed, which files you changed and which check passed. Remind the user to restart open agents to load the new instructions. To undo the setup, delete `~/.local/bin/turn`, remove the added text and undo any PATH changes.
