@@ -26,12 +26,13 @@ variant() { # NAME FILE SED...: the rule with these edits. Each edit must change
 }
 variant "as it is"
 variant "1 quiet second" next.blood 's/QUIET_NS: u64 = 2_/QUIET_NS: u64 = 1_/'
-variant "a place per 4 threads" next.blood 's|1 \+ threads / 8|1 + threads / 4|'
-both=(next.blood 's/QUIET_NS: u64 = 2_/QUIET_NS: u64 = 1_/' next.blood 's|1 \+ threads / 8|1 + threads / 4|')
-variant "both" "${both[@]}"
-variant "a third idle" next.blood 's/idle \* 2 >= all/idle * 3 >= all/'
-variant "a quarter idle" next.blood 's/idle \* 2 >= all/idle * 4 >= all/'
-variant "v0.3.0-rc.1" next.blood 's/places \} else \{ 2 \}/places } else { 1 }/' sim/compare.blood 's/running > 1/running > 0/'
+variant "a place per 8 threads" next.blood 's|1 \+ threads / 4|1 + threads / 8|'
+variant "a third idle" next.blood 's/idle \* 4 >= all/idle * 3 >= all/'
+variant "half idle" next.blood 's/idle \* 4 >= all/idle * 2 >= all/'
+variant "v0.3.0-rc.2"
+git -C "$repo" show v0.3.0-rc.2:next.blood >"$dir/next.blood"
+variant "v0.3.0-rc.1" sim/compare.blood 's/running > 1/running > 0/; s/places\(threads\), open > running/open/'
+git -C "$repo" show v0.3.0-rc.1:next.blood >"$dir/next.blood"
 variant "v0.2.0" sim/compare.blood 's/next\(tickets, at, .*\) !=/next(tickets, at) !=/'
 { git -C "$repo" show v0.2.0:next.blood; echo; echo 'fn places(threads: u64) -> u64 { threads }'; sed -n '/^\/\/\/ How long the processor must/,$p' "$repo/next.blood"; } >"$dir/next.blood"
 variant "no turn at all" sim/compare.blood 's/c.kind != .Terminal \&\& next/false \&\& next/'
@@ -49,9 +50,9 @@ table() { # TITLE SPEED LOG-OR-SEED OUTSIDE
         echo "rule|slowdown|waited, s|9 of 10|worst|under 10 s: waited, s|9 of 10|worst|too full, s|small job, 9 of 10 (estimate)|worst|commands"
         for ((v = 0; v <= last; v++)); do echo "${variants[v]}|$(nice -n 19 "$top/$v/compare" $threads "${@:2}")"; done
         [[ $3 == */log && $2 == 1 && $4 == 0 ]] && awk '
-            $4 == "waited" && $6 == "ran" { w = $5 + 0; r = $7 + 0; if (!r) r = 0.05; sum += (w + r) / r; all += a[++n] = w; if (r < 10) short += b[++m] = w }
+            $4 == "waited" && $6 == "ran" && $8 == "exit" && $10 == "cpu" && $11 + 0 > 0 { w = $5 + 0; r = $7 + 0; if (!r) r = 0.05; sum += (w + r) / r; all += a[++n] = w; if (r < 10) short += b[++m] = w }
             function up(v, k,  i, j, t) { while (++i < k) for (j = i; j && v[j] > v[j + 1]; j--) { t = v[j]; v[j] = v[j + 1]; v[j + 1] = t } }
-            END { up(a, n); up(b, m); printf "the log itself (0.0 s counts as 0.05)|%.1f|%d|%.1f|%.1f|%d|%.1f|%.1f|-|-|-|%d\n", sum / n, all, a[n - int(n / 10)], a[n], short, b[m - int(m / 10)], b[m], n }' "$3"
+            END { if (!n) exit; up(a, n); up(b, m); printf "the log itself (0.0 s counts as 0.05)|%.1f|%d|%.1f|%.1f|%d|%.1f|%.1f|-|-|-|%d\n", sum / n, all, a[n - int(n / 10)], a[n], short, b[m - int(m / 10)], b[m], n }' "$3"
     } | column -t -s '|'
 }
 for outside in 0 4 8 12; do

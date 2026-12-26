@@ -155,8 +155,8 @@ priv fn Planet.fits(p: Planet, places: u64) -> bool {
 
 /// Places are left for one who waits, and the processor surely has room.
 priv fn Planet.has_room(p: Planet) -> bool {
-    // Not when it is so close to half that the system's hundredths of a second decide.
-    !p.rough && p.cores.wanted() * 2 + 16 <= p.cores.have() && p.fits(p.places())
+    // Not when it is so close to a quarter that the system's hundredths of a second decide.
+    !p.rough && p.cores.wanted() * 4 + 26 <= p.cores.have() * 3 && p.fits(p.places())
 }
 
 /// How many commands have a place, and how many of them are not ci.
@@ -171,7 +171,7 @@ priv fn Planet.running(p: Planet) -> (u64, u64) {
     (all, not_ci)
 }
 
-priv fn Planet.places(p: Planet) -> u64 { if p.cores.threads < 8 { 2 } else { 1 + p.cores.threads / 8 } }
+priv fn Planet.places(p: Planet) -> u64 { if p.cores.threads < 8 { 2 } else { 1 + p.cores.threads / 4 } }
 
 /// The use of the processor changes now.
 priv fn Planet.mark(mut p: Planet) { p.past.push((p.now(), p.cores.idle)) }
@@ -189,8 +189,8 @@ priv fn Planet.idle(p: Planet, at: u64) -> u64 {
     0
 }
 
-/// Whether half of the processor was idle in two seconds that ended just before `to`, and no other
-/// command of the queue started since they began.
+/// Whether the processor was at least a quarter idle for two seconds or more just before `to`,
+/// with no other start since that stretch began.
 priv fn Planet.quiet(p: Planet, me: u64, to: u64) -> bool {
     // An answer counts for half a second, and may be as old again when the system is slow.
     let from = to.saturating_sub(S / 2 + SLACK + if p.trouble.slow { S / 2 } else { 0 })
@@ -212,8 +212,8 @@ priv fn Planet.quiet(p: Planet, me: u64, to: u64) -> bool {
     }
     for (a, b) in tries {
         if a < after || b < from || b > to || b < a + two || b > a + four { continue }
-        // The system counts in hundredths of a second, so three of them can be missing in the sum.
-        if (p.idle(b) - p.idle(a)) * 2 + 31 * MS >= (b - a) * p.cores.threads { return true }
+        // The system counts in hundredths of a second, so five of them can be missing in the sum.
+        if (p.idle(b) - p.idle(a)) * 4 + 51 * MS >= (b - a) * p.cores.threads { return true }
     }
     false
 }

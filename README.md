@@ -41,7 +41,7 @@ It installs the program, checks that it works, and tells your agents to use it f
 
 Several coding agents work on the same computer, and each starts tests, type checks and builds whenever it wants. They fight for the same processor: every job gets slower, and tests fail on their time limits although nothing is wrong with them. `turn` makes the agents take turns.
 
-Eight equal jobs, each using every core of a 10-core laptop:
+**Measured with an older version of `turn`.** Eight equal jobs each used every core of a 10-core laptop.
 
 | | All at once | With `turn` |
 |---|---|---|
@@ -50,7 +50,7 @@ Eight equal jobs, each using every core of a 10-core laptop:
 | Average time until a job is done | 10.8 s | 7.0 s |
 | Whole batch | 10.8 s | 12.6 s |
 
-So `turn` does not make the whole batch faster: a waiting command looks for a free place four times a second. It keeps the others from slowing a job down, so time limits stay meaningful. When nothing waits, it adds about 2 ms to a command. `film/measure.sh` measures the table. That laptop has two places, the second only for `ci`, so the eight jobs ran one at a time; with 16 threads or more, two would run at once.
+The batch took longer, but each job finished within its time limit. The earlier rule ran one job at a time on that laptop. Today two can start together. Run `film/measure.sh` to compare on your computer. A waiter looks for a free place four times a second. When nothing waits, `turn` adds about 2 ms to a command.
 
 ## Use
 
@@ -59,10 +59,10 @@ TURN=check turn pnpm typecheck
 turn status
 ```
 
-**The rule:** two commands may always run, and each further one starts only after two seconds or more in which the processor was at least half idle on average and no other command started. On a computer with fewer than 16 threads one of the two must be a `ci` command.
+**Two commands may always run.** Each further one starts after two seconds with no other start and at least a quarter of the processor idle on average.
 
-- **Places:** a computer has one place, and one more for every eight processor threads, but at least two. That makes two places with 8 threads, three with 16 and five with 32. No more than that ever hold a place.
-- **The last place is only for `ci`.** With fewer than 16 threads that is the second one.
+- **Places** limit how many commands can run together. Count one plus one for every four processor threads, with a minimum of two. That gives two places with 4 threads, three with 8, five with 16 and nine with 32.
+- **The last place is only for `ci`.** With fewer than 8 threads that is the second one.
 - **Rank:** `TURN` says who goes first: `merge`, then `check`, then everything else, `ci` included. Equal ones go first come, first served. After 10 minutes of waiting a command goes ahead of all ranks.
 - **Work outside the queue** holds back the third command and later ones, never the first two. What already runs goes on.
 - Commands whose input is a terminal, and commands inside a job, run at once and take no place.
@@ -97,7 +97,9 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 
 ## Compare rules
 
-`sim/variants.sh [log]` replays the finished commands of a log, and of a made-up day, through variants of the rule on a simulated processor with 16 threads, while work outside the queue comes and goes. It shows how long commands waited and how full the processor was. That is a hint for one guessed day of work, not a measurement: it guesses what the log does not say, also the work outside, knows only averages of each command, and knows nothing of memory, disk or time limits. Its agents do not ask later because they waited. It cannot tell whether a queue is worth it.
+`sim/variants.sh [log]` compares rules on a simulated 16-thread processor. It runs a made-up day of mostly short commands and, if given a log, replays commands with positive processor time. Outside work comes and goes. It shows how long commands waited, how long demand exceeded capacity and how much slower a four-thread job like the probe might run if the load held steady.
+
+The model guesses outside work and treats each command's average processor use as constant. It ignores memory, disk and time limits. Agents ask at the same times even if their earlier commands had to wait.
 
 ## Build it yourself
 
@@ -110,9 +112,9 @@ blood build turn.main -o ./turn
 ./prove.sh
 ```
 
-- `blood test` checks the queue on a fake clock and file system, and the rule in every state that four commands of any rank can reach: never more running than places, always one left for `ci`, never a third one without room, somebody may start whenever a waiter could use one of the first two places or, with room, any other, and every waiter gets its turn or dies. That last one assumes that jobs end, waiters keep asking and time passes. It does this for computers with 2, 3 and 4 places, while room comes and goes at any moment. The proof covers who may start in `next.blood`, not the look at the processor and the files, locks and processes around it. The order of ranks is tested by example, not proved.
+- `blood test` tries every state that four commands can reach with 2, 3 and 4 places. A third needs room, no usable place stays free and everybody gets a turn as long as jobs end, waiters keep asking and time passes. The proof covers who may start in `next.blood`. A second test checks the limit and the `ci` place for 2 to 33 places.
 - `blood test` also runs the real code around the rule in 800 simulated computers with up to ten commands each. A seed decides who comes when, how busy the processor is and what goes wrong: a `turn` killed or paused, calls that fail, a full disk, late or missing processor numbers, clocks that jump. The same seed gives the same story every time. It checks that never more commands with a place run than there are places (terminals and those whose `turn` was killed do not count), that a third one is let go only after two quiet seconds, that nobody skips the queue without a reason, that free places are taken when nothing goes wrong, and that everybody whose `turn` lives gets a turn. It does not run `main` itself. `blood test -k "sim: 100 worlds" --release --seeds 0:100` searches longer.
-- The two seconds do not hold right after the clock jumps, when the file `room` cannot be deleted, or when a `turn` is paused after it was let go and before its command starts: the others cannot see that. While a paused `turn` holds the lock, others may run without a place after two seconds.
+- The wait can be shorter than two seconds right after the clock jumps, when the file `room` cannot be deleted, or when a `turn` is paused after it was let go and before its command starts: the others cannot see that. While a paused `turn` holds the lock, others may run without a place after two seconds.
 - `prove.sh` checks it with real processes.
 
 ## Limits

@@ -44,8 +44,8 @@ pub fn before(a: Ticket, b: Ticket, now: u64) -> bool {
     x < y || (x == y && a.arrived < b.arrived)
 }
 
-/// The places of a computer with so many processor threads: one, and one more for every eight.
-pub fn places(threads: u64) -> u64 { if threads < 8 { 2 } else { 1 + threads / 8 } }
+/// The places of a computer with so many processor threads: one, and one more for every four.
+pub fn places(threads: u64) -> u64 { if threads < 8 { 2 } else { 1 + threads / 4 } }
 
 /// The waiter that may start now. Two may always run, more only with `room` and never more than
 /// `places`, which are two at least. The last place is only for ci.
@@ -90,7 +90,7 @@ pub fn Watch.due(w: Watch, now: u64) -> bool { now < w.at || now - w.at >= QUIET
 /// The places that are open at `now`, before the next look.
 pub fn Watch.open_at(w: Watch, now: u64) -> u64 { if now >= w.at && now - w.at <= FRESH_NS { w.open } else { 1 } }
 
-/// A new look at the processor. All places are open when it was at least half idle since the last one;
+/// A new look at the processor. All places are open when it was at least a quarter idle since the last one;
 /// after a long gap that says nothing about now.
 pub fn watch(last: Option<Watch>, now: u64, load: Load) -> Watch {
     let w = Watch { at: now, idle: load.idle, all: load.all }
@@ -98,6 +98,6 @@ pub fn watch(last: Option<Watch>, now: u64, load: Load) -> Watch {
     if now < old.at + QUIET_NS || now >= old.at + 2 * QUIET_NS { return w }
     let all = load.all.saturating_sub(old.all)
     let idle = load.idle.saturating_sub(old.idle)
-    if old.all > 0 && all > 0 && idle * 2 >= all { w.open = places(load.threads) }
+    if old.all > 0 && all > 0 && idle * 4 >= all { w.open = places(load.threads) }
     w
 }

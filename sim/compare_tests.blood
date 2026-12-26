@@ -14,21 +14,42 @@ test "cores: when all want more than there is, all get less" {
     assert c.works[0].left == 86 && c.idle == 8
 }
 
-test "compare: a second command starts at once, a third after two seconds or when there is a place" {
-    let line = "2026-01-01T00:00:00Z check a waited 9.9s ran 10.0s exit 0 cpu"
-    // The third comes with the second and wants one thread: with room it waits for the look, else for the second.
-    for (cpu, want) in [("20.0s", "2"), ("150.0s", "5")] {
-        let all = logged("$line $cpu\nnot a line\n2026-01-01T00:00:01Z other b waited 0s ran 1s exit 1")
-        assert all.len() == 2 && all[0].arrives == 0
-        all[1] = Command { arrives: 1, kind: .Other, alone: 5 * SECOND, want: THREAD }
-        all.push(Command { arrives: 2, kind: .Ci, alone: SECOND, want: THREAD })
-        assert score(all, 16, 0).split("|")[1] == want
-    }
+test "compare: a short check behind two long ci steps takes the third place when six threads are idle" {
+    let all: Vec<Command> = [
+        Command { arrives: 0, kind: .Ci, alone: 214 * SECOND, want: 5 * THREAD },
+        Command { arrives: SECOND, kind: .Ci, alone: 263 * SECOND, want: 5 * THREAD },
+        Command { arrives: 35 * SECOND, kind: .Check, alone: 9 * SECOND, want: 2 * THREAD },
+    ]
+    let s = Score {}
+    replay(all, 16, 0, 0, mut s)
+    assert s.short == [(200, 1)] && s.full == 0
+    assert worst(s.small) == "1.0|1.0"
+    all[0].want = 8 * THREAD
+    let busy = Score {}
+    replay(all, 16, 0, 0, mut busy)
+    assert busy.short == [(17900, 1)]
+    assert worst(busy.small) == "1.1|1.1"
 }
 
-test "compare: a log without processor times, and a made-up day, are the same every time" {
-    let all = logged("2026-01-01T00:00:00Z ci a waited 0s ran 0s exit 0\n2026-01-01T00:00:09Z ci b stopped waiting within 5s")
-    assert all.len() == 1 && all[0].alone == TENTH / 2 && all[0].want == THREAD
-    let one = score(day(3, 16), 16, 8)
-    assert one == score(day(3, 16), 16, 8) && one != score(day(4, 16), 16, 8) && one != score(day(3, 16), 16, 0)
+test "compare: only logged processor work counts" {
+    let text = """
+        2026-01-01T00:00:00Z ci a waited 0s ran 1s exit 0
+        2026-01-01T00:00:01Z other b waited 0.0s ran 2.0s exit 0 cpu 0.0s
+        2026-01-01T00:00:02Z check c waited 3.0s ran 0.0s exit 0 cpu 0.1s
+        2026-01-01T00:00:03Z ci d stopped waiting within 5s
+        """
+    let all = logged(text)
+    assert all.len() == 1 && all[0].arrives == 0 && all[0].alone == TENTH / 2 && all[0].want == 2 * THREAD
+}
+
+test "compare: work for eight threads takes twice as long alone on four" {
+    let s = Score {}
+    replay([Command { arrives: 0, kind: .Other, alone: 9 * SECOND, want: 8 * THREAD }], 4, 0, 0, mut s)
+    assert s.short.is_empty() && s.slow == [(100, 1)] && s.full == 0
+    assert worst(s.small) == "2.0|2.0"
+}
+
+test "compare: a made-up day is the same every time" {
+    let one = score(day(3), 16, 8)
+    assert one == score(day(3), 16, 8) && one != score(day(4), 16, 8) && one != score(day(3), 16, 0)
 }

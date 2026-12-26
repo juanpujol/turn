@@ -29,6 +29,25 @@ test "next: the last place is for ci only, also when it is the second" {
     assert next([runs(1, .Ci), waits(2, .Merge)], 9, 2, false) == .Some(2)
 }
 
+test "next: the cap and the ci place hold on every computer" {
+    for places in 2..34 {
+        for ci in 0..places + 1 {
+            for other in 0..places {
+                for room in [false, true] {
+                    let line: Vec<Ticket> = []
+                    for i in 0..ci { line.push(runs(1 + i, .Ci)) }
+                    for i in 0..other { line.push(runs(100 + i, .Other)) }
+                    let free = ci + other < (if room { places } else { 2 })
+                    line.push(waits(205, .Other))
+                    assert (next(line, PATIENCE_NS, places, room) is .Some(_)) == (free && other + 1 < places)
+                    line.push(waits(204, .Ci))
+                    assert (next(line, PATIENCE_NS, places, room) is .Some(_)) == free
+                }
+            }
+        }
+    }
+}
+
 test "next: a terminal command takes no place" {
     assert next([runs(1, .Terminal), runs(2, .Terminal), waits(3, .Other)], 9, 2, false) == .Some(3)
 }
@@ -41,16 +60,16 @@ test "next: after ten minutes a waiter goes ahead of all ranks, oldest first" {
     assert next([waits(PATIENCE_NS, .Merge)], 0, 2, false) == .Some(PATIENCE_NS)
 }
 
-test "watch: places open when half of the processor was idle since the last look, two to four seconds ago" {
+test "watch: places open when a quarter was idle since the last look, two to four seconds ago" {
     let s: u64 = 1_000_000_000
     let first = watch(.None, 10 * s, Load { idle: 500, all: 1000, threads: 16 })
-    assert first.open == 1 && !first.due(11 * s) && first.due(12 * s)
-    assert watch(.Some(first), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).open == 3
-    assert watch(.Some(first), 12 * s, Load { idle: 599, all: 1200, threads: 16 }).open == 1
+    assert first.open == 1 && !first.due(12 * s - 1) && first.due(12 * s)
+    assert watch(.Some(first), 12 * s, Load { idle: 550, all: 1200, threads: 16 }).open == 5
+    assert watch(.Some(first), 12 * s, Load { idle: 549, all: 1200, threads: 16 }).open == 1
     assert watch(.Some(first), 14 * s, Load { idle: 900, all: 1400, threads: 16 }).open == 1
     // The system told nothing, once or twice, or started anew.
     assert watch(.Some(first), 12 * s, Load {}).open == 1
-    assert watch(.Some(watch(.None, 10 * s, Load {})), 12 * s, Load { idle: 600, all: 1200, threads: 16 }).open == 1
+    assert watch(.Some(watch(.None, 10 * s, Load {})), 12 * s, Load { idle: 550, all: 1200, threads: 16 }).open == 1
     assert first.due(9 * s) && watch(.Some(first), 9 * s, Load { idle: 1000, all: 1200, threads: 16 }).open == 1
     // An answer counts for half a second.
     let open = Watch { at: 10 * s, idle: 1, all: 1, open: 3 }
@@ -75,9 +94,11 @@ test "proc_stat: idle, all and threads agree with the same load on macOS" {
     for bad in ["", "\n", "cpu", "cpu  \n", "cpu  1 2 3 4\n", "cpu  1 2 3 x 5 6 7 8\n", "intr 1\n"] { assert proc_stat(bad).all == 0 }
 }
 
-test "places: one, and one more for every eight threads, at least two" {
-    for n in 0..16 { assert places(n) == 2 }
-    assert places(16) == 3 && places(32) == 5 && places(128) == 17
+test "places: one, and one more for every four threads, at least two" {
+    for n in 0..8 { assert places(n) == 2 }
+    for n in 8..12 { assert places(n) == 3 }
+    for n in 12..16 { assert places(n) == 4 }
+    assert places(16) == 5 && places(32) == 9 && places(64) == 17 && places(128) == 33
 }
 
 // The model: four commands that arrive as any rank, start, end, die and come back, and time that

@@ -1,7 +1,7 @@
 /// How good is the rule? `compare THREADS SPEED LOG OUTSIDE` replays the commands of a `log` through the
 /// real rule on a made-up processor, `SPEED` times as fast as they came. With a number instead of `LOG`
-/// it makes up a busy day from that seed. Work outside the queue wants `OUTSIDE` threads for some
-/// minutes, then none for about four times as long. Prints one line; `variants.sh` compares variants.
+/// it makes up a busy day from that seed. Work outside the queue wants `OUTSIDE` threads for a while,
+/// then none for about twice as long. Prints one line for `variants.sh`.
 ///
 /// Time and processor are made up; `next` and `watch` are the real ones, used as in `queue.blood`.
 namespace turn
@@ -33,7 +33,7 @@ pub fn compare.main() -> u8 {
         let commands: Vec<Command> = []
         let seed: Option<u64> = try { .Some(std.num.parse_u64(args[2])?) } catch { _ => .None }
         if seed is .Some(seed) {
-            commands = day(seed, threads)
+            commands = day(seed)
         } else {
             let text = std.text.from_utf8_lossy(std.sys.Fs.read(args[2]) catch { e => {
                 std.sys.Stdio.eprintln("$e")
@@ -48,60 +48,55 @@ pub fn compare.main() -> u8 {
     }
 }
 
-/// The commands of a log that somebody saw end. It has no processor time for some of them: they want
-/// as much as a random one that ran about as long.
+/// Keep only finished commands with measured processor work. The log rounds down to seconds for
+/// arrivals and tenths for service. A positive processor time can accompany a run under a tenth.
 fn logged(text: str) -> Vec<Command> {
     let all: Vec<Command> = []
-    let known: Vec<Command> = []
-    let missing: Vec<u64> = []
     let t = std.tape.fresh(0)
-    for line in text.lines() {
-        // WHEN KIND PROGRAM waited 1.0s ran 2.0s exit 0 cpu 3.0s
-        let w = line.split(" ")
-        if w.len() < 9 || w[3] != "waited" || w[5] != "ran" { continue }
-        let .Some(kind) = Kind.named(w[1]) else { continue }
-        let .Some(ran) = tenths_of(w[6]) else { continue }
-        let when = std.time.parse_rfc3339(w[0]) catch { _ => continue }
-        // The log tells the second and the tenth only.
-        let alone = if ran == 0 { TENTH / 2 } else { ran * TENTH }
-        let c = Command { arrives: when.ns.to_u64() + t.pick(SECOND), kind, alone, want: 0 }
-        if w.len() > 10 && w[9] == "cpu" && parse_tenths(w[10]) is .Some(cpu) {
-            c.want = cpu * TENTH * THREAD / alone
-            known.push(c)
-        } else { missing.push(all.len()) }
-        all.push(c)
-    }
-    for i in missing {
-        let like = known.filter { k => k.alone <= all[i].alone * 2 && all[i].alone <= k.alone * 2 }
-        if like.is_empty() { like = known.clone() }
-        all[i].want = if like.is_empty() { THREAD } else { like[t.pick(like.len())].want }
-    }
     let first = std.u64.MAX
-    for c in all { first = std.num.min(first, c.arrives) }
+    for line in text.lines() {
+        let w = line.split(" ")
+        if w.len() < 11 || w[3] != "waited" || w[5] != "ran" || w[7] != "exit" || w[9] != "cpu" { continue }
+        let .Some(kind) = Kind.named(w[1]) else { continue }
+        let .Some(ran) = parse_tenths(w[6]) else { continue }
+        let .Some(cpu) = parse_tenths(w[10]) else { continue }
+        if cpu == 0 { continue }
+        let when = std.time.parse_rfc3339(w[0]) catch { _ => continue }
+        let arrives = when.ns.to_u64() + t.pick(SECOND)
+        let alone = if ran == 0 { TENTH / 2 } else { ran * TENTH }
+        all.push(Command { arrives, kind, alone, want: cpu * TENTH * THREAD / alone })
+        first = std.num.min(first, arrives)
+    }
     for c in mut all { c.arrives -= first }
     all
 }
 
-/// "12.3s" as 123, and "12s" of older versions as 120.
-fn tenths_of(word: str) -> Option<u64> { if word.contains(".") { parse_tenths(word) } else { parse_tenths(word.replace("s", ".0s")) } }
-
-/// Eight hours of twelve agents. Each thinks for a while, then runs one to four commands, mostly
-/// short ones; long ones use more threads.
-fn day(seed: u64, threads: u64) -> Vec<Command> {
+/// Twelve agents for eight hours, in bursts of one to four commands. Round bands from several
+/// hours of measured runs. About a quarter are ci, which account for most of the long, heavy jobs.
+/// This load stays the same across computers. A smaller one will take longer on the wide jobs.
+fn day(seed: u64) -> Vec<Command> {
     let t = std.tape.fresh(seed)
     let all: Vec<Command> = []
-    let kinds: [Kind; 8] = [.Merge, .Check, .Check, .Check, .Other, .Other, .Other, .Ci]
     for _ in 0..12 {
         let now = t.pick(300 * SECOND)
         while now < 8 * 3600 * SECOND {
             for _ in 0..1 + t.pick(4) {
-                let length = t.pick(10)
-                let alone = if length < 5 { TENTH + t.pick(SECOND) } else if length < 9 { SECOND + t.pick(15 * SECOND) } else { 15 * SECOND + t.pick(105 * SECOND) }
-                let most = if length < 5 { 2 } else { threads }
-                all.push(Command { arrives: now, kind: kinds[t.pick(8)], alone, want: THREAD / 2 + t.pick(most * THREAD - THREAD / 2) })
+                let kind: Kind = match t.pick(100) { 0 => .Merge, x if x < 20 => .Check, x if x < 75 => .Other, _ => .Ci }
+                let ci = kind == .Ci
+                let n = t.pick(100)
+                let alone = if n < (if ci { 18 } else { 28 }) { TENTH + t.pick(9 * TENTH) }
+                    else if n < (if ci { 60 } else { 82 }) { SECOND + t.pick(6 * SECOND) }
+                    else if n < (if ci { 80 } else { 94 }) { 7 * SECOND + t.pick(8 * SECOND) }
+                    else if n < (if ci { 97 } else { 99 }) { 15 * SECOND + t.pick(45 * SECOND) }
+                    else { 60 * SECOND + t.pick(210 * SECOND) }
+                let want = if alone >= 15 * SECOND {
+                    if ci { 2 * THREAD + t.pick(3 * THREAD) } else { THREAD / 10 + t.pick(2 * THREAD) }
+                } else if alone >= 7 * SECOND || t.pick(3) == 0 { THREAD + t.pick(5 * THREAD) }
+                else { THREAD + t.pick(THREAD) }
+                all.push(Command { arrives: now, kind, alone, want })
                 now += alone + t.pick(5 * SECOND)
             }
-            now += t.pick(1200 * SECOND)
+            now += t.pick(720 * SECOND)
         }
     }
     all
@@ -114,7 +109,7 @@ struct Score {
     /// Hundredths of a second that each waited, and that those waited who run for less than ten seconds.
     waits: Vec<(u64, u64)> = []
     short: Vec<(u64, u64)> = []
-    /// How much longer a small job on one thread would take if all stayed as it is, in hundredths, and
+    /// How much longer a small job on four threads would take if all stayed as it is, in hundredths, and
     /// for how long that was so.
     small: Vec<(u64, u64)> = []
     /// For how long all wanted more than there is.
@@ -139,11 +134,18 @@ fn sum(values: Vec<(u64, u64)>) -> u64 {
 fn replay(all: Vec<Command>, threads: u64, outside: u64, seed: u64, mut score: Score) {
     let commands = all.clone()
     // The computer runs for a while already, or its first numbers would be zero.
-    for c in mut commands { c.arrives += SECOND }
+    let cores = Cores { threads }
+    for c in mut commands {
+        c.arrives += SECOND
+        // On a smaller computer the same processor work takes longer even alone.
+        if c.want > cores.have() {
+            c.alone = c.alone * c.want / cores.have()
+            c.want = cores.have()
+        }
+    }
     commands.sort_by { a, b => a.arrives.cmp(b.arrives) }
     // The time of arrival names a ticket, as in `enter`.
     for i in 1..commands.len() { if commands[i].arrives <= commands[i - 1].arrives { commands[i].arrives = commands[i - 1].arrives + 1 } }
-    let cores = Cores { threads }
     let tickets: Vec<Ticket> = []
     let waiters: Vec<Waiter> = []
     let room: Option<Watch> = .None
@@ -159,20 +161,18 @@ fn replay(all: Vec<Command>, threads: u64, outside: u64, seed: u64, mut score: S
         for w in waiters { at = std.num.min(at, w.looks) }
         let want = cores.wanted()
         if want > cores.have() { score.full += at - cores.now }
-        score.small.push((std.num.max(100, (want + THREAD) * 100 / cores.have()), at - cores.now))
+        score.small.push((std.num.max(100, (want + 4 * THREAD) * 100 / cores.have()), at - cores.now))
         cores.forward(at)
         if at == turns {
-            busy = if turns == 0 { tape.pick(5) == 0 } else { !busy }
-            turns += (if busy { 60 + tape.pick(360) } else { 240 + tape.pick(1440) }) * SECOND
+            busy = if turns == 0 { tape.pick(3) == 0 } else { !busy }
+            turns += (if busy { 15 + tape.pick(180) } else { 30 + tape.pick(360) }) * SECOND
             cores.end(OUTSIDE)
             if busy { cores.start(OUTSIDE, outside * THREAD, 1000 * SECOND) }
         }
         for w in cores.works {
             if w.left > 0 { continue }
             let c = commands[w.id]
-            // Alone it cannot use more than there is either.
-            let alone = std.num.max(c.alone, c.alone * c.want / cores.have())
-            score.slow.push(((at - c.arrives) * 100 / alone, 1))
+            score.slow.push(((at - c.arrives) * 100 / c.alone, 1))
             tickets.retain { t => t.arrived != c.arrives }
         }
         cores.works.retain { w => w.left > 0 }

@@ -17,7 +17,7 @@ priv fn hold() -> Place needs { std.sys.Fs, std.sys.Clock, Processor } fails { s
     x
 }
 
-/// Processors with 32 threads, so five places, that did nothing, or only work, since the start.
+/// Processors with 32 threads, so nine places, that did nothing, or only work, since the start.
 priv layer Quiet: Processor needs { std.sys.Clock } { fn load() -> Load { Load { idle: std.sys.Clock.now(), all: std.sys.Clock.now(), threads: 32 } } }
 priv layer Full: Processor needs { std.sys.Clock } { fn load() -> Load { Load { all: std.sys.Clock.now(), threads: 32 } } }
 
@@ -281,7 +281,7 @@ priv fn looks_until_open(short_one_at: u64) -> (u64, u64)
 }
 
 test "queue: a second goes at once, only a ci command when there are but two places" {
-    let cases: Vec<(u64, str)> = [(8, "0 ahead of me, a"), (0, "0 ahead of me, a"), (16, "go")]
+    let cases: Vec<(u64, str)> = [(7, "0 ahead of me, a"), (0, "0 ahead of me, a"), (8, "go")]
     for (threads, word) in cases {
         provide { std.sys.MemFs, std.sys.Clock.Test, Threads(threads) } {
             begin()?
@@ -293,7 +293,7 @@ test "queue: a second goes at once, only a ci command when there are but two pla
             assert told(b)? == word
             let c = enter(DIR, .Ci, "c", "")?
             defer c.leave()
-            assert told(c)? == (if threads < 16 { "go" } else { "0 ahead of me, a, b" })
+            assert told(c)? == (if threads < 8 { "go" } else { "0 ahead of me, a, b" })
         }
     }
 }
@@ -307,12 +307,27 @@ test "queue: without room no third goes" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Full } { assert looks_until_open(0)? == (0, 0) }
 }
 
-test "queue: numbers that come late open nothing" {
+test "queue: a late reading cannot start the two quiet seconds" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Late } { assert looks_until_open(0)? == (0, 0) }
+    provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
+        begin()?
+        let x = hold()?
+        defer x.leave()
+        let y = hold()?
+        defer y.leave()
+        let z = enter(DIR, .Ci, "z", "")?
+        defer z.leave()
+        provide { Late } { assert told(z)? == "0 ahead of me, x, x" }
+        // The first timely reading starts the interval.
+        std.sys.Clock.Test.advance(std.time.seconds(2))
+        assert told(z)? == "0 ahead of me, x, x"
+        std.sys.Clock.Test.advance(std.time.seconds(2))
+        assert told(z)? == "go"
+    }
 }
 
 test "queue: no third goes when the places shrink to two" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Resize(16, 8) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Resize(16, 4) } {
         begin()?
         let x = hold()?
         defer x.leave()
@@ -329,7 +344,7 @@ test "queue: no third goes when the places shrink to two" {
 }
 
 test "queue: the last place stays reserved when the count changes between readings" {
-    let sizes: Vec<(u64, u64)> = [(32, 16), (16, 32)]
+    let sizes: Vec<(u64, u64)> = [(16, 8), (8, 16)]
     for (first, last) in sizes {
         provide { std.sys.MemFs, std.sys.Clock.Test, Resize(first, last) } {
             begin()?
@@ -346,7 +361,7 @@ test "queue: the last place stays reserved when the count changes between readin
             assert told(c)? == "0 ahead of me, a, b"
             let d = enter(DIR, .Ci, "d", "")?
             defer d.leave()
-            assert told(d)? == (if last == 16 { "go" } else { "1 ahead of me, a, b" })
+            assert told(d)? == (if last == 8 { "go" } else { "1 ahead of me, a, b" })
         }
     }
 }

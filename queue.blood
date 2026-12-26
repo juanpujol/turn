@@ -48,7 +48,7 @@ priv fn take(file: std.os.Fd) -> bool needs { std.sys.Fs } fails { std.sys.IoErr
 pub service Processor { fn load() -> Load }
 
 /// A command starts: what was seen of the processor before no longer counts. When that cannot be
-/// deleted, others may start too early in the next four seconds.
+/// deleted, a waiter may start too early on the strength of an earlier reading.
 priv fn stir(dir: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove("$dir/room") }
 
 /// How many places are open while two or more run. Any trouble counts as no room.

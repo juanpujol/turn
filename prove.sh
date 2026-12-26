@@ -7,7 +7,7 @@ turn=$(dirname "$self")/turn
 unset TURN TURN_NAME
 exec </dev/null
 threads=$(getconf _NPROCESSORS_ONLN)
-places=$((threads < 8 ? 2 : 1 + threads / 8))
+places=$((threads < 8 ? 2 : 1 + threads / 4))
 
 check() { # name, got, want
     if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; failed=1; fi
@@ -35,9 +35,10 @@ hears() { # Waits up to 5 seconds until the file `told` has $1.
 hold() { # Takes the two places that need no room, one for ci. No third one starts: `room` cannot be written.
     TURN=ci "$turn" sleep 31 2>/dev/null & keeper=$!
     sees "running ci.*sleep 31"
-    mkdir -p turn/room/busy
     "$turn" sleep 30 2>held & holder=$!
     sees "running other.*sleep 30"
+    # Starts can remove an empty directory. Keep the look blocked until this test ends.
+    mkdir -p turn/room/keep
 }
 free() { kill "$holder"; wait "$holder"; } # Leaves one place.
 free_all() { kill "$keeper"; wait "$keeper" 2>/dev/null; }
@@ -48,7 +49,7 @@ crowd() {
         TURN=${kinds[i % 8]} "$turn" sh -c 'echo "+ $TURN" >>marks; sleep 0.05; echo "- $TURN" >>marks' 2>/dev/null &
     done
     wait
-    # Starts are never two seconds apart, so there is no third. With two places the second is for ci.
+    # No command runs for two seconds, so there is no third. With two places the second is for ci.
     check "40 at once: started, no third, not two without ci when the second is for ci, left running" "$(awk '
         { d = $1 == "+" ? 1 : -1; n += d; if ($2 != "ci") m += d; s += d > 0 }
         n > most { most = n } m > most_m { most_m = m }
@@ -305,7 +306,7 @@ P
     check "stats sums it up" "$("$turn" stats | grep -c "^1 commands since\|^they ran .* and used\|^  sh: .* in 1 commands")" 3
 }
 
-room() { # Needs a computer that is at least half idle, so it can only tell when a third one starts.
+room() { # Needs a computer that is at least a quarter idle, so it can only tell when a third one starts.
     : >starts
     kinds=(other) # The last place is for ci.
     for ((i = 2; i < places; i++)); do kinds+=(other); done
