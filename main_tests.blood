@@ -1,0 +1,20 @@
+namespace turn
+
+test "a cancellation already waiting at launch keeps the command from starting" {
+    provide { std.sys.Host, std.os.Libc } { provide { std.sys.Signals.Test } {
+        for s in [std.sys.Signal.Term, std.sys.Signal.Hup] {
+            let signals = std.sys.Signals.open([s])?
+            defer { let _ = try signals.close(); }
+            std.sys.Signals.Test.inject(s)
+            // Trying to start this command would fail with NotFound.
+            assert run_to_end(std.sys.command(""), signals)? == .Signal { number: s.number().to_u8() }
+        }
+    } }
+}
+
+test "printable names keep accents, lose controls and stop before an assignment value" {
+    assert label("café\u{1b}\r\t\u{7f}\u{9b}x=secret/more") == "café     x"
+    assert label("API_KEY=x") == "API_KEY"
+    assert label("KEY=/a/b") == "KEY"
+    assert label("./a=b/run.sh") == "./a=b/run.sh"
+}

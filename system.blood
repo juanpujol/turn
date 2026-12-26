@@ -61,7 +61,7 @@ priv fn process(pid: str) -> Process needs { std.sys.Fs, std.sys.Process, System
         let number = std.num.parse_i64(pid) ?? std.sys.Process.pid().to_i64()
         if System.proc_pidinfo(number.to_i32(), SHORT_INFO, 0, mut info) != 64 { return Process {} }
         let parent = info[4].to_u64() | info[5].to_u64() << 8 | info[6].to_u64() << 16 | info[7].to_u64() << 24
-        return Process { parent: "$parent", name: text(info[16..32]).replace("\n", " ") }
+        return Process { parent: "$parent", name: text(info[16..32]) }
     }
     let status = status_of(pid)
     Process { parent: field(status, "PPid:"), name: field(status, "Name:") }
@@ -76,20 +76,18 @@ pub fn used() -> u64 needs { System } {
     (words[0] + words[2]) * 1_000_000_000 + ((words[1] & 0xffff_ffff) + (words[3] & 0xffff_ffff)) * 1000
 }
 
-pub layer RealProcessor: Processor needs { std.sys.Fs, std.os.Libc, System } {
-    fn load() -> Load { processor() }
-}
-
 /// What the processor did so far. In a container too it is usually the whole computer's.
-priv fn processor() -> Load needs { std.sys.Fs, std.os.Libc, System } {
-    if std.os.target() is .MacOs {
-        let ticks: [u32; 4] = [0; 4]
-        let count: u32 = 4
-        if System.host_statistics(System.mach_host_self(), CPU_LOAD, mut ticks, mut count) != 0 { return Load {} }
-        return mac_load(ticks, std.os.cpu_count())
+pub layer RealProcessor: Processor needs { std.sys.Fs, std.os.Libc, System } {
+    fn load() -> Load {
+        if std.os.target() is .MacOs {
+            let ticks: [u32; 4] = [0; 4]
+            let count: u32 = 4
+            if System.host_statistics(System.mach_host_self(), CPU_LOAD, mut ticks, mut count) != 0 { return Load {} }
+            return mac_load(ticks, std.os.cpu_count())
+        }
+        let bytes = std.sys.Fs.read("/proc/stat") catch { _ => return Load {} }
+        proc_stat(std.text.from_utf8_lossy(bytes))
     }
-    let bytes = std.sys.Fs.read("/proc/stat") catch { _ => return Load {} }
-    proc_stat(std.text.from_utf8_lossy(bytes))
 }
 
 /// The four counters returned by HOST_CPU_LOAD_INFO.

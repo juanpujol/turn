@@ -52,10 +52,6 @@ pub service Processor { fn load() -> Load }
 priv fn stir(dir: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove("$dir/room") }
 
 /// How many places are open while two or more run. Any trouble counts as no room.
-priv fn open_places(dir: str) -> u64 needs { std.sys.Fs, std.sys.Clock, Processor } {
-    try { shared_look(dir)? } catch { _ => 1 }
-}
-
 priv fn shared_look(dir: str) -> u64 needs { std.sys.Fs, std.sys.Clock, Processor } fails { std.sys.IoError } {
     let file = std.sys.Fs.open("$dir/room", .ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move file)
@@ -75,6 +71,13 @@ priv fn shared_look(dir: str) -> u64 needs { std.sys.Fs, std.sys.Clock, Processo
     w.open
 }
 
+/// A space for each control character. Leave printable UTF-8 alone.
+priv fn plain(text: str) -> str {
+    let out = ""
+    for c in text.chars() { out.push_scalar(if c < 32 || (c >= 127 && c < 160) { 32 } else { c }) }
+    out
+}
+
 /// Gives a new command its ticket. `from` names the parents of a terminal command.
 pub fn enter(dir: str, kind: Kind, command: str, from: str) -> Place
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -85,7 +88,7 @@ pub fn enter(dir: str, kind: Kind, command: str, from: str) -> Place
     let file = std.sys.Fs.open("$dir/$arrived", .ReadWriteCreateNew)?
     errdefer std.sys.Fs.close_quiet(move file)
     let _ = take(file)?
-    let text = command[..command.floor_char_boundary(COMMAND_BYTES)].clone().replace("\n", " ")
+    let text = plain(command[..command.floor_char_boundary(COMMAND_BYTES)])
     if kind == .Terminal {
         std.sys.Fs.write_all(file, "$RUNS${kind.word()}\n$text ($from)")?
         stir(dir)
@@ -128,7 +131,9 @@ pub fn look(dir: str, me: Place) -> Look needs { std.sys.Fs, std.sys.Clock, Proc
     let running = all.count({ t => t.running && t.kind != .Terminal })
     // The number of places matters from the second one on, and how busy the processor is from the third.
     let places = places(if running > 0 { Processor.load().threads } else { 0 })
-    let room = running > 1 && open_places(dir) > running
+    let open = if running > 1 { shared_look(dir) ?? 1 } else { 0 }
+    let room = open > running
+    if room { places = std.num.min(places, open) }
     if next(all, now, places, room) == .Some(me.arrived) {
         let _ = std.sys.Fs.write_at(me.file, 0, RUNS)?
         stir(dir)
@@ -136,9 +141,7 @@ pub fn look(dir: str, me: Place) -> Look needs { std.sys.Fs, std.sys.Clock, Proc
     }
     let names: Vec<str> = []
     for t in all {
-        if t.running && t.kind != .Terminal {
-            names.push(program(t))
-        }
+        if t.running && t.kind != .Terminal { names.push(program(t)) }
     }
     .Wait { ahead: ahead(all, all[i], now), running: std.text.join(names, ", ") }
 }

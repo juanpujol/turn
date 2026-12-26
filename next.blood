@@ -81,7 +81,7 @@ pub struct Load { pub idle: u64 = 0, pub all: u64 = 0, pub threads: u64 = 0 }
 
 /// The last look at the processor, shared by all waiters, and how many places are open since then.
 /// It is thrown away whenever a command starts, since that one may not work at full speed yet.
-@derive(Copy, Eq)
+@derive(Copy)
 pub struct Watch { pub at: u64, pub idle: u64, pub all: u64, pub open: u64 = 1 }
 
 /// Whether it is time to look again.

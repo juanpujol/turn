@@ -117,8 +117,11 @@ blood build turn.main -o ./turn
 
 ## Limits
 
+- Wrap a whole pipeline once, as in `turn sh -c 'a | b'`. With `turn a | turn b`, the writer can fill the pipe while the reader waits for a place.
+- Keep the name `turn`. A command inside a job recognizes it by that name and would otherwise wait for its own job.
 - Arguments and variables that are not valid UTF-8 reach the command damaged. This comes from Blood.
-- Containers that share a queue must see the computer's clock and processor numbers, as they usually do. One that is shown its own, or none, needs a queue of its own: when waiters count different numbers of places, one can stay empty until the next command ends.
+- Containers that share a queue must run as the same user and see the same clock and processor numbers. When waiters count different numbers of places, one can stay empty until the next command ends.
+- Arrival times in the log are estimates. On systems where the clock that measures waiting and running stops during sleep, a command that arrived before sleep can appear to have arrived later.
 - A waiter that is paused (`kill -STOP`) keeps its turn, so others can wait behind it.
 - Someone who deletes the queue folder, or deletes or damages a ticket, while its command runs makes the queue forget that command, so too many can run until it ends.
 - A command in a container, or in a sandbox that hides its parent processes, cannot see a `turn` outside it. Put `turn` inside only, or the inner one waits for the outer one.

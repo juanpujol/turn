@@ -12,6 +12,10 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org), vers
 
 ### Bug Fixes
 
+- `turn` skips a message when stderr is full without changing the flags other writers share
+- a pipeline sees the end of output as soon as the command closes it
+- `turn` checks for cancellation before starting the command and keeps its exit code during cleanup
+- the installer waits for the full script and refuses to replace an unrelated program
 - `turn stats` skips a partial first line when it reads the end of a long log
 
 ## [0.2.0](https://github.com/juanpujol/turn/compare/v0.1.0...v0.2.0) (2026-12-25)

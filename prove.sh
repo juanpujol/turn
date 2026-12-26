@@ -15,7 +15,7 @@ check() { # name, got, want
 lines() { cat "$@" | wc -l | xargs; }
 now() { perl -MTime::HiRes=time -e 'printf "%d", time * 1e6'; }
 in_terminal() { # Runs the shell line $1 in a new terminal.
-    if [[ $(uname) == Darwin ]]; then script -q /dev/null sh -c "trap : INT; $1; exit \$?"; else script -qec "$1" /dev/null; fi
+    if [[ $(uname) == Darwin ]]; then script -q /dev/null sh -c "trap : INT QUIT; $1; exit \$?"; else script -qec "$1" /dev/null; fi
 }
 sees() { # Waits up to 5 seconds for a line in `turn status`.
     for _ in {1..100}; do "$turn" status 2>&1 | grep -q "$1" && return; sleep 0.05; done
@@ -35,7 +35,7 @@ hears() { # Waits up to 5 seconds until the file `told` has $1.
 hold() { # Takes the two places that need no room, one for ci. No third one starts: `room` cannot be written.
     TURN=ci "$turn" sleep 31 2>/dev/null & keeper=$!
     sees "running ci.*sleep 31"
-    mkdir turn/room
+    mkdir -p turn/room/busy
     "$turn" sleep 30 2>held & holder=$!
     sees "running other.*sleep 30"
 }
@@ -129,7 +129,7 @@ turn: waiting, 0 ahead, running: sleep, sleep"
 }
 
 nested() {
-    out=$(timeout 5 "$turn" sh -c "$turn echo in; $turn sh -c '$turn echo deep'; env -i $turn echo clean" 2>&1)
+    out=$(timeout 5 "$turn" sh -c "$turn echo in; $turn sh -c '$turn echo deep'; env -i XDG_RUNTIME_DIR=\"\$XDG_RUNTIME_DIR\" $turn echo clean" 2>&1)
     check "nested, twice nested and through env -i run at once" "$out" $'in\ndeep\nclean'
     logged=1
     if unshare -Urpf true 2>/dev/null; then # A sandbox with process numbers of its own, but the outer /proc.
@@ -236,9 +236,17 @@ installer() { # Two local releases. No network or changes outside this part's fo
     chmod +x uname curl
     export PATH="$PWD:$PATH"
     mkdir "$HOME"
-    printf '#!/bin/sh\nexit 2\n' >"$HOME/turn-linux-x64"
-    printf '#!/bin/sh\nexit ${smoke:-2}\n' >"$HOME/turn-macos-arm64"
+    usage='turn <command>   wait for a place, then run the command'
+    printf '#!/bin/sh\n# %s\nexit 2\n' "$usage" >"$HOME/turn-linux-x64"
+    printf '#!/bin/sh\n# %s\nexit ${smoke:-2}\n' "$usage" >"$HOME/turn-macos-arm64"
     (cd "$HOME" && if command -v sha256sum >/dev/null; then sha256sum turn-*; else shasum -a 256 turn-*; fi) >"$HOME/SHA256SUMS"
+    sed '$d' "$script" | platform='Linux x86_64' sh >out 2>err
+    check "an incomplete installer touches nothing" "$(test -e "$bin"; echo $?)" 1
+    mkdir -p "$bin"
+    echo "another turn status" >"$bin/turn"
+    platform='Linux x86_64' sh "$script" >out 2>err
+    check "an unrelated turn stays in place" "$? $(cat "$bin/turn")" "1 another turn status"
+    rm "$bin/turn"
     platform='Linux x86_64' sh "$script" >out
     check "fresh install and PATH hint" "$? $(grep -c 'export PATH' out) $(cat "$bin/turn")" "0 1 $(cat "$HOME/turn-linux-x64")"
     export platform='Darwin arm64'
@@ -322,6 +330,100 @@ room() { # Needs a computer that is at least half idle, so it can only tell when
     wait 2>/dev/null
 }
 
+full() {
+    cat >filled <<'P'
+use Fcntl qw(:DEFAULT);
+pipe R,W or die;
+fcntl W,F_SETFL,O_NONBLOCK or die;
+1 while syswrite W, "x" x 512;
+1 while syswrite W, "x";
+fcntl W,F_SETFL,0 or die;
+open STDERR, ">&", W or die;
+system { $ARGV[0] } @ARGV;
+exit($? || (fcntl(W,F_GETFL,0) & O_NONBLOCK) ? 1 : 0);
+P
+    hold
+    timeout 5 perl filled "$turn" touch ran & waiter=$!
+    sees 'waiting.*touch ran'
+    free
+    wait "$waiter"
+    check "a full stderr lets a waiter go on" "$? $(test -e ran; echo $?)" "0 0"
+    free_all
+    XDG_RUNTIME_DIR=$PWD/none timeout 5 perl filled sh -c '
+        for i in 1 2 3 4 5 6 7 8; do "$1" touch "started$i" & done
+        wait
+    ' sh "$turn"
+    check "several warnings can share a full stderr" "$? $(ls started* | wc -l | xargs)" "0 8"
+}
+
+pipes() {
+    # Wait for EOF before replying, and for a broken pipe before letting the command end.
+    mkfifo gate
+    timeout 3 perl -MIPC::Open2 -e '
+        $p = open2(\*R, \*W, @ARGV, "sh", "-c", "exec >&-; read x");
+        die if defined <R>;
+        print W "done\n";
+        waitpid $p, 0; exit($? >> 8);
+    ' "$turn"
+    check "stdout ends as soon as the command closes it" $? 0
+    timeout 3 perl -MIPC::Open2 -e '
+        $SIG{PIPE} = "IGNORE";
+        $p = open2(\*R, \*W, @ARGV, "sh", "-c", "exec <&-; echo up; read x <gate");
+        <R> or die;
+        # The parent may still be returning from spawn.
+        1 while syswrite(W, "x" x 512);
+        $closed = $!{EPIPE};
+        open G, ">", "gate" or die; close G;
+        waitpid $p, 0; exit !$closed;
+    ' "$turn"
+    check "stdin closes with the command" $? 0
+
+    # With both streams closed on entry the ticket and signal watcher can be fds 1 and 0.
+    "$turn" sh -c 'echo up >ready; exec sleep 4' <&- >&- 2>err & wrapper=$!
+    until [[ -s ready ]]; do sleep 0.02; done
+    sees 'running.*sleep 4'
+    kill -TERM "$wrapper"
+    wait "$wrapper"
+    check "reused descriptors keep the ticket, forwarding and log" "$? $(lines err) $(grep -c 'exit 143' turn/log)" "143 0 1"
+}
+
+finish() {
+    mkfifo gate
+    for signal in TERM HUP; do
+        rm -f up
+        "$turn" sh -c 'echo $$ >up; read x <gate; exit 7' & wrapper=$!
+        until [[ -s up ]]; do sleep 0.02; done
+        # Keep turn in finish until the child is reaped and the signal has been sent.
+        perl -e '
+            open L, "+<", "turn/.queue.lock" or die; flock L, 2 or die;
+            open G, ">", "gate" or die; close G;
+            select undef, undef, undef, 0.01 while kill 0, $ARGV[0];
+            kill $ARGV[1], $ARGV[2] or die;
+        ' "$(cat up)" "$signal" "$wrapper"
+        wait "$wrapper" 2>/dev/null
+        check "$signal while logging leaves the exit code alone" $? 7
+    done
+}
+
+names() {
+    hold
+    "$turn" 'API_KEY=value' cmd 2>err & waiter=$!
+    sees 'waiting.*API_KEY'
+    check "a mistaken assignment puts only its name in the ticket" "$(tail -1 "$(grep -l API_KEY turn/[0-9]*)")" API_KEY
+    free
+    wait "$waiter"
+    check "the failed command keeps its code without printing or logging the value" "$? $(grep -c value err turn/log | cut -d: -f2 | xargs) $(tail -1 turn/log | cut -d' ' -f3)" "127 0 0 API_KEY"
+    free_all
+    mkfifo gate
+    ln -s /bin/sh $'bad\033name'
+    "$turn" $'./bad\033name' -c 'printf "%s" "$1" >raw; read x <gate' sh $'a\rb\177c' &
+    bad=$!
+    sees 'running.*bad name.*a b c'
+    echo x >gate
+    wait "$bad"
+    check "only the command sees the control characters" "$(cat raw) $(grep -c $'\033' turn/log)" $'a\rb\177c 0'
+}
+
 added() {
     perl -MTime::HiRes=time -e '
         for (1 .. 150) {
@@ -338,7 +440,7 @@ added() {
         }' "$turn"
 }
 
-parts=(crowd killed terminal messages nested broken busy order codes work cli installer)
+parts=(crowd killed terminal messages nested broken busy order codes work cli full pipes finish names installer)
 top=$(mktemp -d) && cd "$top" || exit 1
 trap 'chmod -R u+w "$top"; rm -rf "$top"' EXIT
 if [[ $1 ]]; then # One part, in the fresh folder.
