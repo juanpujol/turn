@@ -23,7 +23,7 @@ const JOBS: [str; 8] = ["tests", "build", "types", "lint", "tests", "build", "in
 const CROWDED: f32 = 12.3
 const PAIRED: f32 = 3.0
 const STARTS: [f32; 4] = [0.0, 3.6, 6.9, 9.9]
-const STATES: u64 = 462_848
+const STATES: u64 = 156_852
 /// The charts: where second 0 is, and how wide a second.
 const ZERO: f32 = 200.0
 const SECOND: f32 = 63.0
