@@ -29,12 +29,11 @@ variant "1 quiet second" next.blood 's/QUIET_NS: u64 = 2_/QUIET_NS: u64 = 1_/'
 variant "a place per 8 threads" next.blood 's|1 \+ threads / 4|1 + threads / 8|'
 variant "a third idle" next.blood 's/idle \* 4 >= all/idle * 3 >= all/'
 variant "half idle" next.blood 's/idle \* 4 >= all/idle * 2 >= all/'
-variant "v0.3.0-rc.2"
-git -C "$repo" show v0.3.0-rc.2:next.blood >"$dir/next.blood"
-variant "v0.3.0-rc.1" sim/compare.blood 's/running > 1/running > 0/; s/places\(threads\), open > running/open/'
-git -C "$repo" show v0.3.0-rc.1:next.blood >"$dir/next.blood"
-variant "v0.2.0" sim/compare.blood 's/next\(tickets, at, .*\) !=/next(tickets, at) !=/'
-{ git -C "$repo" show v0.2.0:next.blood; echo; echo 'fn places(threads: u64) -> u64 { threads }'; sed -n '/^\/\/\/ How long the processor must/,$p' "$repo/next.blood"; } >"$dir/next.blood"
+# Compare the old place limits with today's ranks, even for old logs.
+old=(next.blood 's|1 \+ threads / 4|1 + threads / 8|' next.blood 's/idle \* 4 >= all/idle * 2 >= all/')
+variant "v0.3.0-rc.2 limits" "${old[@]}"
+variant "v0.3.0-rc.1 limits" "${old[@]}" next.blood 's/places \} else \{ 2 \}/places } else { 1 }/' sim/compare.blood 's/running > 1/running > 0/'
+variant "two places, one for high" sim/compare.blood 's/places\(threads\)/2/'
 variant "no turn at all" sim/compare.blood 's/c.kind != .Terminal \&\& next/false \&\& next/'
 
 build() { (cd "$top/$1" && nice -n 19 blood build compare.main -o ./compare >out 2>&1 || cat out); }

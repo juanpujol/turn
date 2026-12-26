@@ -57,7 +57,10 @@ fn logged(text: str) -> Vec<Command> {
     for line in text.lines() {
         let w = line.split(" ")
         if w.len() < 11 || w[3] != "waited" || w[5] != "ran" || w[7] != "exit" || w[9] != "cpu" { continue }
-        let .Some(kind) = Kind.named(w[1]) else { continue }
+        let kind: Kind = match w[1] {
+            "high" | "merge" | "ci" => .High, "normal" | "check" => .Normal, "low" | "other" => .Low,
+            "terminal" => .Terminal, _ => continue,
+        }
         let .Some(ran) = parse_tenths(w[6]) else { continue }
         let .Some(cpu) = parse_tenths(w[10]) else { continue }
         if cpu == 0 { continue }
@@ -72,7 +75,7 @@ fn logged(text: str) -> Vec<Command> {
 }
 
 /// Twelve agents for eight hours, in bursts of one to four commands. Round bands from several
-/// hours of measured runs. About a quarter are ci, which account for most of the long, heavy jobs.
+/// hours of measured runs. About a quarter are heavy jobs with high priority.
 /// This load stays the same across computers. A smaller one will take longer on the wide jobs.
 fn day(seed: u64) -> Vec<Command> {
     let t = std.tape.fresh(seed)
@@ -81,16 +84,17 @@ fn day(seed: u64) -> Vec<Command> {
         let now = t.pick(300 * SECOND)
         while now < 8 * 3600 * SECOND {
             for _ in 0..1 + t.pick(4) {
-                let kind: Kind = match t.pick(100) { 0 => .Merge, x if x < 20 => .Check, x if x < 75 => .Other, _ => .Ci }
-                let ci = kind == .Ci
+                let band = t.pick(100)
+                let kind: Kind = match band { 0 => .High, x if x < 20 => .Normal, x if x < 75 => .Low, _ => .High }
+                let heavy = band >= 75
                 let n = t.pick(100)
-                let alone = if n < (if ci { 18 } else { 28 }) { TENTH + t.pick(9 * TENTH) }
-                    else if n < (if ci { 60 } else { 82 }) { SECOND + t.pick(6 * SECOND) }
-                    else if n < (if ci { 80 } else { 94 }) { 7 * SECOND + t.pick(8 * SECOND) }
-                    else if n < (if ci { 97 } else { 99 }) { 15 * SECOND + t.pick(45 * SECOND) }
+                let alone = if n < (if heavy { 18 } else { 28 }) { TENTH + t.pick(9 * TENTH) }
+                    else if n < (if heavy { 60 } else { 82 }) { SECOND + t.pick(6 * SECOND) }
+                    else if n < (if heavy { 80 } else { 94 }) { 7 * SECOND + t.pick(8 * SECOND) }
+                    else if n < (if heavy { 97 } else { 99 }) { 15 * SECOND + t.pick(45 * SECOND) }
                     else { 60 * SECOND + t.pick(210 * SECOND) }
                 let want = if alone >= 15 * SECOND {
-                    if ci { 2 * THREAD + t.pick(3 * THREAD) } else { THREAD / 10 + t.pick(2 * THREAD) }
+                    if heavy { 2 * THREAD + t.pick(3 * THREAD) } else { THREAD / 10 + t.pick(2 * THREAD) }
                 } else if alone >= 7 * SECOND || t.pick(3) == 0 { THREAD + t.pick(5 * THREAD) }
                 else { THREAD + t.pick(THREAD) }
                 all.push(Command { arrives: now, kind, alone, want })

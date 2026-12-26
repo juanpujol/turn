@@ -14,11 +14,11 @@ test "cores: when all want more than there is, all get less" {
     assert c.works[0].left == 86 && c.idle == 8
 }
 
-test "compare: a short check behind two long ci steps takes the third place when six threads are idle" {
+test "compare: a short check behind two long high priority jobs takes the third place when six threads are idle" {
     let all: Vec<Command> = [
-        Command { arrives: 0, kind: .Ci, alone: 214 * SECOND, want: 5 * THREAD },
-        Command { arrives: SECOND, kind: .Ci, alone: 263 * SECOND, want: 5 * THREAD },
-        Command { arrives: 35 * SECOND, kind: .Check, alone: 9 * SECOND, want: 2 * THREAD },
+        Command { arrives: 0, kind: .High, alone: 214 * SECOND, want: 5 * THREAD },
+        Command { arrives: SECOND, kind: .High, alone: 263 * SECOND, want: 5 * THREAD },
+        Command { arrives: 35 * SECOND, kind: .Normal, alone: 9 * SECOND, want: 2 * THREAD },
     ]
     let s = Score {}
     replay(all, 16, 0, 0, mut s)
@@ -29,6 +29,27 @@ test "compare: a short check behind two long ci steps takes the third place when
     replay(all, 16, 0, 0, mut busy)
     assert busy.short == [(17900, 1)]
     assert worst(busy.small) == "1.1|1.1"
+}
+
+test "compare: old and new logs replay at the same ranks" {
+    let when = "2026-01-01T00:00:00Z"
+    let what = "a waited 0.0s ran 1.0s exit 0 cpu 1.0s"
+    for (word, kind) in [("merge", Kind.High), ("ci", .High), ("check", .Normal), ("other", .Low), ("terminal", .Terminal)] {
+        let all = logged("$when $word $what\n$when ${kind.word()} $what")
+        assert all.len() == 2 && all[0].kind == kind && all[1].kind == kind
+    }
+}
+
+test "compare: a second command starts at once, a third after two seconds or when there is a place" {
+    let line = "2026-01-01T00:00:00Z check a waited 9.9s ran 10.0s exit 0 cpu"
+    // The third comes with the second and wants one thread: with room it waits for the look, else for the second.
+    for (cpu, want) in [("20.0s", "2"), ("150.0s", "5")] {
+        let all = logged("$line $cpu\nnot a line\n2026-01-01T00:00:01Z low b waited 0.0s ran 1.0s exit 1 cpu 1.0s")
+        assert all.len() == 2 && all[0].arrives == 0
+        all[1] = Command { arrives: 1, kind: .Low, alone: 5 * SECOND, want: THREAD }
+        all.push(Command { arrives: 2, kind: .High, alone: SECOND, want: THREAD })
+        assert score(all, 16, 0).split("|")[1] == want
+    }
 }
 
 test "compare: only logged processor work counts" {
@@ -44,7 +65,7 @@ test "compare: only logged processor work counts" {
 
 test "compare: work for eight threads takes twice as long alone on four" {
     let s = Score {}
-    replay([Command { arrives: 0, kind: .Other, alone: 9 * SECOND, want: 8 * THREAD }], 4, 0, 0, mut s)
+    replay([Command { arrives: 0, kind: .Low, alone: 9 * SECOND, want: 8 * THREAD }], 4, 0, 0, mut s)
     assert s.short.is_empty() && s.slow == [(100, 1)] && s.full == 0
     assert worst(s.small) == "2.0|2.0"
 }

@@ -29,6 +29,7 @@ Put `turn` in front of every command that usually works for more than about five
 
 - It waits for a free place and then runs the command unchanged. Waiting is normal. Never leave `turn` out to skip the line.
 - Wrap a pipeline once with `turn sh -c 'a | b'`. Wrapping each part can leave them waiting for each other.
+- Leave `TURN` unset. Use `TURN=high` or `TURN=low` only when the user asks for it.
 - Waiting counts against your time limit for a command. Run it in the background and wait for it to end. A command that is cut off loses its place.
 - Never use it for short commands, or for commands that do not end, such as servers and watchers.
 - `turn status` shows what runs and what waits.
@@ -42,7 +43,7 @@ Run this the way you normally run commands:
 turn sleep 3 & sleep 1; turn status; wait
 ```
 
-- `running other`: it works.
+- `running normal`: it works.
 - `running terminal`: your commands have a terminal as input, and `turn` lets those pass without waiting. Ask before adding `</dev/null` to the example in step 3, as in `turn npm test </dev/null`.
 - `running without a place`: you may not write to the queue folder, often because of a sandbox. Tell the user which folder the message names.
 

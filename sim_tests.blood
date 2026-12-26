@@ -149,8 +149,8 @@ priv fn Planet.forward(mut p: Planet, now: u64) {
 
 /// One waits who may have one of so many places, and nobody holds it up.
 priv fn Planet.fits(p: Planet, places: u64) -> bool {
-    let (all, not_ci) = p.running()
-    all < places && !p.jobs.any({ j => j.paused }) && p.jobs.any({ j => j.stage == .Asking && !j.dead && (j.kind == .Ci || not_ci + 1 < places) })
+    let (all, not_high) = p.running()
+    all < places && !p.jobs.any({ j => j.paused }) && p.jobs.any({ j => j.stage == .Asking && !j.dead && (j.kind == .High || not_high + 1 < places) })
 }
 
 /// Places are left for one who waits, and the processor surely has room.
@@ -159,16 +159,16 @@ priv fn Planet.has_room(p: Planet) -> bool {
     !p.rough && p.cores.wanted() * 4 + 26 <= p.cores.have() * 3 && p.fits(p.places())
 }
 
-/// How many commands have a place, and how many of them are not ci.
+/// How many commands have a place, and how many of them are not high.
 priv fn Planet.running(p: Planet) -> (u64, u64) {
     let all: u64 = 0
-    let not_ci: u64 = 0
+    let not_high: u64 = 0
     for j in p.jobs {
         if j.stage != .Running || !j.placed || j.dead || j.kind == .Terminal { continue }
         all += 1
-        if j.kind != .Ci { not_ci += 1 }
+        if j.kind != .High { not_high += 1 }
     }
-    (all, not_ci)
+    (all, not_high)
 }
 
 priv fn Planet.places(p: Planet) -> u64 { if p.cores.threads < 8 { 2 } else { 1 + p.cores.threads / 4 } }
@@ -235,10 +235,10 @@ priv fn Planet.begin(mut p: Planet, me: u64, placed: bool) -> bool {
     if p.jobs[me].runs > 1 { p.breaks("$me runs twice") }
     if !placed && !p.jobs[me].excused { p.breaks("$me runs without a place for no reason") }
     if placed && kind != .Terminal {
-        let (all, not_ci) = p.running()
+        let (all, not_high) = p.running()
         let before = if p.jobs[me].let_go is .Some(_) { p.jobs[me].beside } else { p.beside(me) }
         if all > p.places() { p.breaks("$me is one more than there are places") }
-        if not_ci >= p.places() { p.breaks("$me takes the place that is for ci") }
+        if not_high >= p.places() { p.breaks("$me takes the place that is for high") }
         let blurry = if p.jobs[me].let_go is .Some(_) { p.jobs[me].blurry } else { p.blurry() }
         // One paused while it looked may have seen the numbers before the pause.
         let held = std.num.min(p.jobs[me].held ?? from, from)
@@ -498,7 +498,7 @@ priv layer Screen(typed: bool): std.sys.Stdio {
 /// One command from its arrival to its end, as in `main`, which itself can only run a real command.
 priv fn live(me: u64) needs { World, std.sim.Disk } {
     World.born(me)
-    let kind = Kind.Other
+    let kind = Kind.Normal
     World.with { mut p =>
         p.jobs[me].stage = .Asking
         kind = p.jobs[me].kind
@@ -607,7 +607,7 @@ priv fn made(seed: u64) -> Planet {
     let spread = if t.pick(2) == 0 { S } else { 15 * S }
     for _ in 0..2 + t.pick(9) {
         if t.pick(3) == 0 { burst += t.pick(10 * S) }
-        let kinds: [Kind; 9] = [.Merge, .Check, .Check, .Other, .Other, .Other, .Ci, .Ci, .Terminal]
+        let kinds: [Kind; 9] = [.High, .Normal, .Normal, .Low, .Low, .Low, .High, .High, .Terminal]
         let l = Life {
             kind: kinds[t.pick(9)]
             arrives: burst + t.pick(spread)

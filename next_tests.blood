@@ -4,43 +4,42 @@ namespace turn
 priv fn waits(arrived: u64, kind: Kind) -> Ticket { Ticket { arrived, kind, running: false } }
 priv fn runs(arrived: u64, kind: Kind) -> Ticket { Ticket { arrived, kind, running: true } }
 
-test "next: merge, then check, then the rest first come first served" {
-    let line: Vec<Ticket> = [waits(1, .Ci), waits(2, .Other), waits(3, .Check), waits(4, .Merge)]
+test "next: high, normal, low, first come first served within each rank" {
+    let line: Vec<Ticket> = [waits(2, .Low), waits(1, .Low), waits(3, .Normal), waits(4, .High)]
     assert next(line, 9, 2, false) == .Some(4)
     line.truncate(3)
     assert next(line, 9, 2, false) == .Some(3)
     line.truncate(2)
     assert next(line, 9, 2, false) == .Some(1)
-    assert next([waits(2, .Ci), waits(1, .Other)], 9, 2, false) == .Some(1)
-    for kind in [Kind.Merge, Kind.Check, Kind.Other, Kind.Ci] {
+    for kind in [Kind.High, Kind.Normal, Kind.Low] {
         assert next([waits(2, kind), waits(1, kind)], 9, 2, false) == .Some(1)
     }
     assert next([], 9, 3, true) == .None
 }
 
-test "next: the last place is for ci only, also when it is the second" {
-    assert next([runs(1, .Other), runs(2, .Other), waits(3, .Merge)], 9, 3, true) == .None
-    assert next([runs(1, .Other), runs(2, .Other), waits(3, .Merge), waits(4, .Ci)], 9, 3, true) == .Some(4)
-    assert next([runs(1, .Ci), runs(2, .Other), waits(3, .Other)], 9, 3, true) == .Some(3)
-    assert next([runs(1, .Ci), runs(2, .Ci), waits(3, .Ci)], 9, 3, true) == .Some(3)
-    assert next([runs(1, .Ci), runs(2, .Ci), runs(3, .Ci), waits(4, .Merge)], 9, 3, true) == .None
-    assert next([runs(1, .Other), waits(2, .Merge)], 9, 2, true) == .None
-    assert next([runs(1, .Other), waits(2, .Merge), waits(3, .Ci)], 9, 2, false) == .Some(3)
-    assert next([runs(1, .Ci), waits(2, .Merge)], 9, 2, false) == .Some(2)
+test "next: the last place is for high only, also when it is the second" {
+    assert next([runs(1, .Normal), runs(2, .Normal), waits(3, .Low)], 9, 3, true) == .None
+    assert next([runs(1, .Normal), runs(2, .Normal), waits(3, .Low), waits(4, .High)], 600_000_000_003, 3, true) == .Some(4)
+    assert next([runs(1, .High), runs(2, .Normal), waits(3, .Normal)], 9, 3, true) == .Some(3)
+    assert next([runs(1, .High), runs(2, .High), waits(3, .High)], 9, 3, true) == .Some(3)
+    assert next([runs(1, .High), runs(2, .High), runs(3, .High), waits(4, .Low)], 9, 3, true) == .None
+    assert next([runs(1, .Normal), waits(2, .Low)], 9, 2, true) == .None
+    assert next([runs(1, .Normal), waits(2, .Low), waits(3, .High)], 9, 2, false) == .Some(3)
+    assert next([runs(1, .High), waits(2, .Low)], 9, 2, false) == .Some(2)
 }
 
-test "next: the cap and the ci place hold on every computer" {
+test "next: the cap and the high place hold on every computer" {
     for places in 2..34 {
-        for ci in 0..places + 1 {
+        for high in 0..places + 1 {
             for other in 0..places {
                 for room in [false, true] {
                     let line: Vec<Ticket> = []
-                    for i in 0..ci { line.push(runs(1 + i, .Ci)) }
-                    for i in 0..other { line.push(runs(100 + i, .Other)) }
-                    let free = ci + other < (if room { places } else { 2 })
-                    line.push(waits(205, .Other))
+                    for i in 0..high { line.push(runs(1 + i, .High)) }
+                    for i in 0..other { line.push(runs(100 + i, .Normal)) }
+                    let free = high + other < (if room { places } else { 2 })
+                    line.push(waits(205, .Normal))
                     assert (next(line, PATIENCE_NS, places, room) is .Some(_)) == (free && other + 1 < places)
-                    line.push(waits(204, .Ci))
+                    line.push(waits(204, .High))
                     assert (next(line, PATIENCE_NS, places, room) is .Some(_)) == free
                 }
             }
@@ -49,15 +48,15 @@ test "next: the cap and the ci place hold on every computer" {
 }
 
 test "next: a terminal command takes no place" {
-    assert next([runs(1, .Terminal), runs(2, .Terminal), waits(3, .Other)], 9, 2, false) == .Some(3)
+    assert next([runs(1, .Terminal), runs(2, .Terminal), waits(3, .Normal)], 9, 2, false) == .Some(3)
 }
 
 test "next: after ten minutes a waiter goes ahead of all ranks, oldest first" {
-    let line: Vec<Ticket> = [waits(2, .Ci), waits(1, .Other), waits(3, .Merge)]
+    let line: Vec<Ticket> = [waits(2, .Normal), waits(1, .Low), waits(3, .High)]
     assert next(line, 600_000_000_000, 2, false) == .Some(3)
     assert next(line, 600_000_000_001, 2, false) == .Some(1)
     assert next(line, 600_000_000_002, 2, false) == .Some(1)
-    assert next([waits(PATIENCE_NS, .Merge)], 0, 2, false) == .Some(PATIENCE_NS)
+    assert next([waits(PATIENCE_NS, .High)], 0, 2, false) == .Some(PATIENCE_NS)
 }
 
 test "watch: places open when a quarter was idle since the last look, two to four seconds ago" {
@@ -78,8 +77,8 @@ test "watch: places open when a quarter was idle since the last look, two to fou
 
 test "next: never more than the places, for many sizes" {
     for places in 2..20 {
-        let line: Vec<Ticket> = [waits(99, .Ci), waits(98, .Merge)]
-        for n in 0..places { line.push(runs(n, .Ci)) }
+        let line: Vec<Ticket> = [waits(99, .High), waits(98, .High)]
+        for n in 0..places { line.push(runs(n, .High)) }
         assert next(line, 100, places, true) == .None
         assert next(line, 100, places + 1, true) == .Some(98)
     }
@@ -153,12 +152,6 @@ priv fn index_of(jobs: Vec<Job>, who: u8) -> Option<u64> {
     .None
 }
 
-priv fn not_ci(s: State) -> u64 {
-    let n: u64 = 0
-    for j in s.running { if j.kind != .Ci { n += 1 } }
-    n
-}
-
 priv fn step(m: Queue, s: State, a: Act) -> Option<State> {
     let n = s.clone()
     match a {
@@ -202,7 +195,7 @@ impl verify.Model<State, Act> for Queue {
         out.push(.TenMinutes)
         out.push(.Room)
         for who in 0..COMMANDS {
-            for kind in [Kind.Merge, Kind.Check, Kind.Other, Kind.Ci] { out.push(.Arrive { who, kind }) }
+            for kind in [Kind.High, Kind.Normal, Kind.Low] { out.push(.Arrive { who, kind }) }
             out.push(.Start { who })
             out.push(.End { who })
             out.push(.Die { who })
@@ -211,13 +204,14 @@ impl verify.Model<State, Act> for Queue {
     fn step(m: Self, s: State, a: Act) -> Option<State> { step(m, s, a) }
     fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
         let n = s.running.len()
+        let not_high = s.running.count({ j => j.kind != .High })
         let starts = chosen(m, s) is .Some(_)
         if n > m.places { broken.push(verify.FailureId.invariant("state", .Custom("more running than places"))) }
-        if not_ci(s) >= m.places { broken.push(verify.FailureId.invariant("state", .Custom("no place left for ci"))) }
+        if not_high >= m.places { broken.push(verify.FailureId.invariant("state", .Custom("no place left for high"))) }
         if n > 1 && !s.room && starts { broken.push(verify.FailureId.invariant("state", .Custom("a third may start without room"))) }
         if (n < 2 || (s.room && n < m.places)) && !starts {
             for j in s.waiting {
-                if j.kind == .Ci || not_ci(s) + 1 < m.places {
+                if j.kind == .High || not_high + 1 < m.places {
                     broken.push(verify.FailureId.invariant("state", .Custom("a free place and nobody may start")))
                     return
                 }

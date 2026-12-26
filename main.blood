@@ -87,6 +87,9 @@ priv fn label(arg: str) -> str {
     plain(if name.contains("/") { arg } else { name })
 }
 
+/// Only these two values of `TURN` change a command's rank.
+priv fn requested(word: str) -> Kind { match word { "high" => .High, "low" => .Low, _ => .Normal } }
+
 /// Returns once the command may start.
 priv fn wait_turn(dir: str, args: Vec<str>, from: str) -> Place
     needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Processor } fails { std.sys.IoError } {
@@ -98,11 +101,7 @@ priv fn wait_turn(dir: str, args: Vec<str>, from: str) -> Place
     if std.sys.Env.var_non_empty("TURN_NAME") is .Some(name) { words[0] = one_word(name) }
     let command = std.text.join(words, " ")
     if std.sys.Stdio.is_tty(0) { return enter(dir, .Terminal, command, from)? }
-    let kind = match Kind.named(std.sys.Env.var("TURN") ?? "") {
-        .Some(.Terminal) | .None => Kind.Other,
-        .Some(k) => k,
-    }
-    let place = enter(dir, kind, command, "")?
+    let place = enter(dir, requested(std.sys.Env.var("TURN") ?? ""), command, "")?
     errdefer place.leave()
     let told: Option<u64> = .None
     while look(dir, place)? is .Wait { ahead, running } {

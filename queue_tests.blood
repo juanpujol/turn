@@ -9,9 +9,9 @@ priv fn begin() needs { std.sys.Fs, std.sys.Clock.TestControl } fails { std.sys.
     std.sys.Clock.Test.advance(std.time.seconds(5))
 }
 
-/// Takes a place with a ci command `x`.
+/// Takes a place with a high command `x`.
 priv fn hold() -> Place needs { std.sys.Fs, std.sys.Clock, Processor } fails { std.sys.IoError } {
-    let x = enter(DIR, .Ci, "x", "")?
+    let x = enter(DIR, .High, "x", "")?
     errdefer x.leave()
     assert told(x)? == "go"
     x
@@ -53,14 +53,14 @@ test "queue: a waiter hears what runs and goes when the place is free" {
         let x = hold()?
         defer x.leave()
         std.sys.Clock.Test.advance(std.time.millis(1))
-        let a = enter(DIR, .Other, "cargo test", "")?
+        let a = enter(DIR, .Normal, "cargo test", "")?
         defer a.leave()
         {
-            let b = enter(DIR, .Merge, "/usr/bin/pnpm check", "")?
+            let b = enter(DIR, .High, "/usr/bin/pnpm check", "")?
             defer b.leave()
             assert told(b)? == "go"
             assert told(a)? == "0 ahead of me, x, pnpm"
-            let c = enter(DIR, .Merge, "vitest", "")?
+            let c = enter(DIR, .High, "vitest", "")?
             defer c.leave()
             assert told(a)? == "1 ahead of me, x, pnpm"
             let t = enter(DIR, .Terminal, "editor", "")?
@@ -76,13 +76,13 @@ test "queue: whoever finds a ticket without a lock deletes it" {
         begin()?
         let path = ""
         {
-            let dead = enter(DIR, .Other, "dead", "")?
+            let dead = enter(DIR, .Normal, "dead", "")?
             defer dead.leave()
             assert told(dead)? == "go"
             path = "$DIR/${dead.arrived}"
         }
         assert std.sys.Fs.exists(path)?
-        let a = enter(DIR, .Other, "a", "")?
+        let a = enter(DIR, .Normal, "a", "")?
         defer a.leave()
         assert told(a)? == "go"
         assert !std.sys.Fs.exists(path)?
@@ -99,7 +99,7 @@ test "queue: junk does not stop it" {
             let held = std.sys.Fs.open("$DIR/1", .Read)?
             defer std.sys.Fs.close_quiet(move held)
             std.sys.Fs.lock(held, .ExclusiveNonBlocking)?
-            let a = enter(DIR, .Other, "a", "")?
+            let a = enter(DIR, .Normal, "a", "")?
             defer a.leave()
             assert told(a)? == "go"
             assert std.sys.Fs.exists("$DIR/1")?
@@ -110,7 +110,7 @@ test "queue: junk does not stop it" {
 test "queue: a waiter whose ticket or folder is gone hears of it" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
         begin()?
-        let a = enter(DIR, .Other, "a", "")?
+        let a = enter(DIR, .Normal, "a", "")?
         defer a.leave()
         std.sys.Fs.remove_tree(DIR)?
         let got = try told(a)
@@ -136,24 +136,24 @@ test "queue: a lock that stays busy is an error after two seconds" {
 test "queue: status shows what runs, what waits and what a terminal started" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
         begin()?
-        let a = enter(DIR, .Check, "sh -c one\ntwo", "")?
+        let a = enter(DIR, .Normal, "sh -c one\ntwo", "")?
         defer a.leave()
         assert told(a)? == "go"
         std.sys.Clock.Test.advance(std.time.seconds(3))
         let t = enter(DIR, .Terminal, "pnpm build", "zsh < kitty")?
         defer t.leave()
-        let b = enter(DIR, .Other, "b", "")?
+        let b = enter(DIR, .Low, "b", "")?
         defer b.leave()
-        let c = enter(DIR, .Merge, "c", "")?
+        let c = enter(DIR, .High, "c", "")?
         defer c.leave()
         // No gap for a later arrival to slip into.
         assert b.arrived == t.arrived + 1 && c.arrived == b.arrived + 1
         std.sys.Clock.Test.advance(std.time.millis(1500))
         assert status(DIR)?.lines() == [
-            "running check, arrived 4s ago: sh -c one two",
+            "running normal, arrived 4s ago: sh -c one two",
             "running terminal, arrived 1s ago: pnpm build (zsh < kitty)",
-            "waiting other, arrived 1s ago, 1 ahead: b",
-            "waiting merge, arrived 1s ago, 0 ahead: c",
+            "waiting low, arrived 1s ago, 1 ahead: b",
+            "waiting high, arrived 1s ago, 0 ahead: c",
         ]
     }
 }
@@ -161,7 +161,7 @@ test "queue: status shows what runs, what waits and what a terminal started" {
 test "queue: log gets one line per command when it ends" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
         begin()?
-        let a = enter(DIR, .Ci, "/bin/a secret", "")?
+        let a = enter(DIR, .High, "/bin/a secret", "")?
         let path = "$DIR/${a.arrived}"
         std.sys.Clock.Test.advance(std.time.seconds(2))
         let start = try told(a)
@@ -175,7 +175,7 @@ test "queue: log gets one line per command when it ends" {
         let t = enter(DIR, .Terminal, "b secret", "zsh < kitty")?
         t.finish(DIR, std.sys.Clock.now(), 0, 0, "zsh < kitty")?
         assert std.sys.Fs.read_text("$DIR/log")?.lines() == [
-            "1970-01-01T00:00:05Z ci a waited 2.0s ran 3.0s exit 7 cpu 8.2s",
+            "1970-01-01T00:00:05Z high a waited 2.0s ran 3.0s exit 7 cpu 8.2s",
             "1970-01-01T00:00:10Z terminal b waited 0.0s ran 0.0s exit 0 cpu 0.0s: zsh < kitty",
         ]
     }
@@ -197,19 +197,19 @@ test "queue: log says who stopped waiting and who ended unseen, once" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
         begin()?
         {
-            let runs = enter(DIR, .Check, "tsc secret", "")?
+            let runs = enter(DIR, .Normal, "tsc secret", "")?
             defer runs.leave()
             assert told(runs)? == "go"
             std.sys.Clock.Test.advance(std.time.seconds(1))
-            let waits = enter(DIR, .Other, "bun secret", "")?
+            let waits = enter(DIR, .Normal, "bun secret", "")?
             defer waits.leave()
         }
         std.sys.Clock.Test.advance(std.time.millis(3500))
         assert status(DIR)? == ""
         assert status(DIR)? == ""
         assert std.sys.Fs.read_text("$DIR/log")?.lines() == [
-            "1970-01-01T00:00:05Z check tsc ended unseen within 5s",
-            "1970-01-01T00:00:06Z other bun stopped waiting within 4s",
+            "1970-01-01T00:00:05Z normal tsc ended unseen within 5s",
+            "1970-01-01T00:00:06Z normal bun stopped waiting within 4s",
         ]
     }
 }
@@ -221,11 +221,11 @@ test "queue: a log that cannot be written lets nobody past" {
         std.sys.Fs.make_dir_all("$DIR/log")?
         let x = hold()?
         defer x.leave()
-        let a = enter(DIR, .Other, "a", "")?
+        let a = enter(DIR, .Normal, "a", "")?
         defer a.leave()
         assert told(a)? == "go"
-        enter(DIR, .Other, "gone", "")?.leave()
-        let b = enter(DIR, .Other, "b", "")?
+        enter(DIR, .Normal, "gone", "")?.leave()
+        let b = enter(DIR, .Normal, "b", "")?
         defer b.leave()
         assert told(b)? == "0 ahead of me, x, a"
     }
@@ -234,7 +234,7 @@ test "queue: a log that cannot be written lets nobody past" {
 test "queue: a command that ends while the lock is busy keeps its ticket and hears of it" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
         begin()?
-        let a = enter(DIR, .Other, "a", "")?
+        let a = enter(DIR, .Normal, "a", "")?
         let path = "$DIR/${a.arrived}"
         let start = try told(a)
         let started = std.sys.Clock.now()
@@ -248,19 +248,19 @@ test "queue: a command that ends while the lock is busy keeps its ticket and hea
     }
 }
 
-/// Two run while `b` and a ci command `c` look four times a second. Another command starts and ends
+/// Two run while `b` and `c` look four times a second. Another command starts and ends
 /// right after look `short_one_at`. Returns at which look `b` and `c` went, 0 for never.
 priv fn looks_until_open(short_one_at: u64) -> (u64, u64)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, Processor } fails { std.sys.IoError } {
     begin()?
     let x = hold()?
     defer x.leave()
-    let a = enter(DIR, .Other, "a", "")?
+    let a = enter(DIR, .Normal, "a", "")?
     defer a.leave()
     let _ = look(DIR, a)?
-    let b = enter(DIR, .Other, "b", "")?
+    let b = enter(DIR, .Normal, "b", "")?
     defer b.leave()
-    let c = enter(DIR, .Ci, "c", "")?
+    let c = enter(DIR, .Low, "c", "")?
     defer c.leave()
     // Neither terminal takes a place. An old sample from before a clock reset must be replaced in full.
     let t = enter(DIR, .Terminal, "t", "")?
@@ -280,18 +280,18 @@ priv fn looks_until_open(short_one_at: u64) -> (u64, u64)
     went
 }
 
-test "queue: a second goes at once, only a ci command when there are but two places" {
+test "queue: a second goes at once, only a high command when there are but two places" {
     let cases: Vec<(u64, str)> = [(7, "0 ahead of me, a"), (0, "0 ahead of me, a"), (8, "go")]
     for (threads, word) in cases {
         provide { std.sys.MemFs, std.sys.Clock.Test, Threads(threads) } {
             begin()?
-            let a = enter(DIR, .Other, "a", "")?
+            let a = enter(DIR, .Normal, "a", "")?
             defer a.leave()
             assert told(a)? == "go"
-            let b = enter(DIR, .Other, "b", "")?
+            let b = enter(DIR, .Normal, "b", "")?
             defer b.leave()
             assert told(b)? == word
-            let c = enter(DIR, .Ci, "c", "")?
+            let c = enter(DIR, .High, "c", "")?
             defer c.leave()
             assert told(c)? == (if threads < 8 { "go" } else { "0 ahead of me, a, b" })
         }
@@ -315,7 +315,7 @@ test "queue: a late reading cannot start the two quiet seconds" {
         defer x.leave()
         let y = hold()?
         defer y.leave()
-        let z = enter(DIR, .Ci, "z", "")?
+        let z = enter(DIR, .High, "z", "")?
         defer z.leave()
         provide { Late } { assert told(z)? == "0 ahead of me, x, x" }
         // The first timely reading starts the interval.
@@ -333,7 +333,7 @@ test "queue: no third goes when the places shrink to two" {
         defer x.leave()
         let y = hold()?
         defer y.leave()
-        let z = enter(DIR, .Ci, "z", "")?
+        let z = enter(DIR, .High, "z", "")?
         defer z.leave()
         // The second look counts its places just before 7.004 s and hears of the processor just after.
         for _ in 0..3 {
@@ -348,20 +348,20 @@ test "queue: the last place stays reserved when the count changes between readin
     for (first, last) in sizes {
         provide { std.sys.MemFs, std.sys.Clock.Test, Resize(first, last) } {
             begin()?
-            let a = enter(DIR, .Other, "a", "")?
+            let a = enter(DIR, .Normal, "a", "")?
             defer a.leave()
             assert told(a)? == "go"
-            let b = enter(DIR, .Other, "b", "")?
+            let b = enter(DIR, .Normal, "b", "")?
             defer b.leave()
             assert told(b)? == "go"
-            let c = enter(DIR, .Other, "c", "")?
+            let c = enter(DIR, .Normal, "c", "")?
             defer c.leave()
             assert told(c)? == "0 ahead of me, a, b"
             std.sys.Clock.Test.advance(std.time.seconds(2))
             assert told(c)? == "0 ahead of me, a, b"
-            let d = enter(DIR, .Ci, "d", "")?
+            let d = enter(DIR, .High, "d", "")?
             defer d.leave()
-            assert told(d)? == (if last == 8 { "go" } else { "1 ahead of me, a, b" })
+            assert told(d)? == "go"
         }
     }
 }
@@ -371,11 +371,11 @@ test "queue: trouble with the shared look opens nothing and lets nobody past" {
         begin()?
         let x = hold()?
         defer x.leave()
-        let a = enter(DIR, .Other, "a", "")?
+        let a = enter(DIR, .Normal, "a", "")?
         defer a.leave()
         assert told(a)? == "go"
         std.sys.Fs.make_dir_all("$DIR/room")?
-        let b = enter(DIR, .Ci, "b", "")?
+        let b = enter(DIR, .High, "b", "")?
         defer b.leave()
         for _ in 0..20 {
             assert told(b)? == "0 ahead of me, x, a"
@@ -389,18 +389,31 @@ test "queue: a long command is cut between characters" {
         begin()?
         let prefix = "x"
         for _ in 0..99 { prefix.push("é") }
-        let a = enter(DIR, .Other, "${prefix}é", "")?
+        let a = enter(DIR, .Normal, "${prefix}é", "")?
         defer a.leave()
         assert told(a)? == "go"
-        assert status(DIR)? == "running other, arrived 0s ago: $prefix\n"
+        assert status(DIR)? == "running normal, arrived 0s ago: $prefix\n"
     }
 }
 
-test "queue: any other TURN means everything else" {
-    assert Kind.named("merge") == .Some(.Merge)
-    assert Kind.named("ci") == .Some(.Ci)
-    assert Kind.named("MERGE") == .None
-    assert Kind.named("") == .None
+test "queue: only high and low change the rank" {
+    assert requested("high") == .High && requested("low") == .Low
+    for word in ["", "normal", "merge", "check", "ci", "other", "terminal", "HIGH", "junk"] { assert requested(word) == .Normal }
+}
+
+test "queue: old and new waiters see the same line" {
+    for (word, kind) in [("merge", Kind.High), ("check", .Normal), ("other", .Low)] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
+            begin()?
+            let a = enter(DIR, kind, "a", "")?
+            defer a.leave()
+            assert std.sys.Fs.read_text("$DIR/${a.arrived}")? == "waits $word\na"
+            assert told(a)? == "go"
+            assert std.sys.Fs.read_text("$DIR/${a.arrived}")? == "runs. $word\na"
+        }
+    }
+    assert parse(1, "waits ci\na") is .Some(w) && w.kind == .Low
+    assert parse(1, "runs. ci\na") is .Some(r) && r.kind == .High
 }
 
 test "queue: a name from the caller becomes one short word" {

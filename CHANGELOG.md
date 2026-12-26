@@ -4,11 +4,16 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org), vers
 
 ## Unreleased
 
+### Breaking changes
+
+- Update while nothing runs or waits.
+- Only `TURN=high` and `TURN=low` change the rank. All other values, including `merge`, `check` and `ci`, now mean normal. Replace `TURN=merge` and `TURN=ci` with `TURN=high` for work that should go first and may take the last place. Until you do, nobody uses the last place, and below 8 threads commands run one at a time. Drop `TURN=check`. Use `TURN=low` to go last. The log and `turn status` now say `high`, `normal` or `low` for queued commands.
+
 ### Features
 
 - `TURN_NAME` gives a command a name of its own in the log
 - two commands may run even on a busy processor. Each further start needs at least two seconds with no other start and at least a quarter idle on average
-- one place plus one for every four processor threads, with a minimum of two. The last place is for `ci` only, so below eight threads one of two running commands must be `ci`
+- one place plus one for every four processor threads, with a minimum of two. The last place is for `high` only, so below eight threads one of two running commands must be `high`
 
 ### Bug Fixes
 

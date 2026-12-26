@@ -55,15 +55,16 @@ The batch took longer, but each job finished within its time limit. The earlier 
 ## Use
 
 ```sh
-TURN=check turn pnpm typecheck
-turn status
+turn pnpm typecheck
+TURN=high turn npm test  # someone waits for this one
+TURN=low turn make docs  # this one can wait
 ```
 
 **Two commands may always run.** Each further one starts after two seconds with no other start and at least a quarter of the processor idle on average.
 
 - **Places** limit how many commands can run together. Count one plus one for every four processor threads, with a minimum of two. That gives two places with 4 threads, three with 8, five with 16 and nine with 32.
-- **The last place is only for `ci`.** With fewer than 8 threads that is the second one.
-- **Rank:** `TURN` says who goes first: `merge`, then `check`, then everything else, `ci` included. Equal ones go first come, first served. After 10 minutes of waiting a command goes ahead of all ranks.
+- **The last place is only for `high`.** With fewer than 8 threads that is the second one.
+- **Rank:** `TURN=high` goes first and `TURN=low` goes last. Leave `TURN` unset for normal. Any other value also counts as normal. Ties go to the oldest waiter. After 10 minutes a waiter goes ahead of all ranks, oldest first, but still needs a place it can use.
 - **Work outside the queue** holds back the third command and later ones, never the first two. What already runs goes on.
 - Commands whose input is a terminal, and commands inside a job, run at once and take no place.
 
@@ -78,13 +79,13 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 `log` in the queue folder gets one line per command when it ends. The time is when it arrived; it began to run after the seconds it waited.
 
 ```
-2026-12-25T15:44:25Z check bun waited 12.4s ran 48.1s exit 0 cpu 131.7s
+2026-12-25T15:44:25Z high bun waited 12.4s ran 48.1s exit 0 cpu 131.7s
 2026-12-25T15:44:31Z terminal pnpm waited 0.0s ran 3.2s exit 1 cpu 4.0s: zsh < kitty
-2026-12-25T15:45:02Z other git stopped waiting within 75s
-2026-12-25T15:46:10Z other bun ended unseen within 90s
+2026-12-25T15:45:02Z normal git stopped waiting within 75s
+2026-12-25T15:46:10Z low bun ended unseen within 90s
 ```
 
-- The third word is the program. When that says little, as for `bash step.sh`, the caller can give a name: `TURN_NAME=unit-tests turn bash step.sh`. It shows in `log`, `turn stats`, `turn status` and to those who wait, so it should hold no secret.
+- The second word is the rank, the third the program. When that says little, as for `bash step.sh`, the caller can give a name: `TURN_NAME=unit-tests turn bash step.sh`. It shows in `log`, `turn stats`, `turn status` and to those who wait, so it should hold no secret.
 - `cpu` is the processor time of the command and of all processes it waited for. More than `ran` means that it used several processor threads. Work that it hands to a service, such as a container, or leaves behind when it ends is not in it.
 - After a `terminal` command that ended normally come its parent programs.
 - The last two are for a `turn` that was killed or found the queue broken, so nobody told the queue how it ended. The next `turn` that looks writes them, and the time is the most it can have been. Its command may still be running.
@@ -97,7 +98,7 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 
 ## Compare rules
 
-`sim/variants.sh [log]` compares rules on a simulated 16-thread processor. It runs a made-up day of mostly short commands and, if given a log, replays commands with positive processor time. Outside work comes and goes. It shows how long commands waited, how long demand exceeded capacity and how much slower a four-thread job like the probe might run if the load held steady.
+`sim/variants.sh [log]` compares rules on a simulated 16-thread processor. It runs a made-up day of mostly short commands and, if given a log, replays commands with positive processor time. All variants use the same ranks. For old logs the replay counts `merge` and `ci` as high, `check` as normal and `other` as low. Outside work comes and goes. It shows how long commands waited, how long demand exceeded capacity and how much slower a four-thread job like the probe might run if the load held steady.
 
 The model guesses outside work and treats each command's average processor use as constant. It ignores memory, disk and time limits. Agents ask at the same times even if their earlier commands had to wait.
 
@@ -112,7 +113,7 @@ blood build turn.main -o ./turn
 ./prove.sh
 ```
 
-- `blood test` tries every state that four commands can reach with 2, 3 and 4 places. A third needs room, no usable place stays free and everybody gets a turn as long as jobs end, waiters keep asking and time passes. The proof covers who may start in `next.blood`. A second test checks the limit and the `ci` place for 2 to 33 places.
+- `blood test` tries every state that four commands can reach with 2, 3 and 4 places. A third needs room, no usable place stays free and everybody gets a turn as long as jobs end, waiters keep asking and time passes. The proof covers who may start in `next.blood`. A second test checks the limit and the `high` place for 2 to 33 places.
 - `blood test` also runs the real code around the rule in 800 simulated computers with up to ten commands each. A seed decides who comes when, how busy the processor is and what goes wrong: a `turn` killed or paused, calls that fail, a full disk, late or missing processor numbers, clocks that jump. The same seed gives the same story every time. It checks that never more commands with a place run than there are places (terminals and those whose `turn` was killed do not count), that a third one is let go only after two quiet seconds, that nobody skips the queue without a reason, that free places are taken when nothing goes wrong, and that everybody whose `turn` lives gets a turn. It does not run `main` itself. `blood test -k "sim: 100 worlds" --release --seeds 0:100` searches longer.
 - The wait can be shorter than two seconds right after the clock jumps, when the file `room` cannot be deleted, or when a `turn` is paused after it was let go and before its command starts: the others cannot see that. While a paused `turn` holds the lock, others may run without a place after two seconds.
 - `prove.sh` checks it with real processes.

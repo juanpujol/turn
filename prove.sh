@@ -32,11 +32,11 @@ hears() { # Waits up to 5 seconds until the file `told` has $1.
     echo "FAIL  never heard '$1'"
     failed=1
 }
-hold() { # Takes the two places that need no room, one for ci. No third one starts: `room` cannot be written.
-    TURN=ci "$turn" sleep 31 2>/dev/null & keeper=$!
-    sees "running ci.*sleep 31"
+hold() { # Takes the two places that need no room, one for high. No third one starts: `room` cannot be written.
+    TURN=high "$turn" sleep 31 2>/dev/null & keeper=$!
+    sees "running high.*sleep 31"
     "$turn" sleep 30 2>held & holder=$!
-    sees "running other.*sleep 30"
+    sees "running normal.*sleep 30"
     # Starts can remove an empty directory. Keep the look blocked until this test ends.
     mkdir -p turn/room/keep
 }
@@ -45,16 +45,16 @@ free_all() { kill "$keeper"; wait "$keeper" 2>/dev/null; }
 
 crowd() {
     for i in {1..40}; do
-        kinds=(ci check ci merge ci other ci junk)
-        TURN=${kinds[i % 8]} "$turn" sh -c 'echo "+ $TURN" >>marks; sleep 0.05; echo "- $TURN" >>marks' 2>/dev/null &
+        kinds=(high low high normal high junk)
+        TURN=${kinds[i % 6]} "$turn" sh -c 'echo "+ $TURN" >>marks; sleep 0.05; echo "- $TURN" >>marks' 2>/dev/null &
     done
     wait
-    # No command runs for two seconds, so there is no third. With two places the second is for ci.
-    check "40 at once: started, no third, not two without ci when the second is for ci, left running" "$(awk '
-        { d = $1 == "+" ? 1 : -1; n += d; if ($2 != "ci") m += d; s += d > 0 }
+    # Starts are never two seconds apart, so there is no third. With two places the second is for high.
+    check "40 at once: started, no third, one place kept for high, left running" "$(awk '
+        { d = $1 == "+" ? 1 : -1; n += d; if ($2 != "high") m += d; s += d > 0 }
         n > most { most = n } m > most_m { most_m = m }
         END { print s, (most <= 2), (most_m <= (places > 2 ? 2 : 1)), n }' places="$places" marks)" "40 1 1 0"
-    check "40 lines in log, all with an end" "$(grep -cE '^[0-9TZ:-]{20} (ci|check|merge|other) sh waited [0-9.]+s ran [0-9.]+s exit 0 cpu [0-9.]+s$' turn/log) $(lines turn/log)" "40 40"
+    check "40 lines in log, all with an end" "$(grep -cE '^[0-9TZ:-]{20} (high|normal|low) sh waited [0-9.]+s ran [0-9.]+s exit 0 cpu [0-9.]+s$' turn/log) $(lines turn/log)" "40 40"
     check "no tickets left" "$(ls turn)" log
     check "the folder is private" "$(ls -ld turn | cut -c1-10)" drwx------
 }
@@ -75,9 +75,9 @@ killed() {
     check "holder and first waiter killed: only the second waiter runs" "$(cat ran)" second
     check "the killed holder's command runs on" "$(basename "$(ps -o comm= -p "$child")")" sleep
     kill "$child"
-    check "log says who ended unseen and who stopped waiting" "$(cut -d' ' -f2- turn/log | sed -E 's/[0-9.]+s/Ns/g' | sort)" "other sh stopped waiting within Ns
-other sh waited Ns ran Ns exit 0 cpu Ns
-other sleep ended unseen within Ns"
+    check "log says who ended unseen and who stopped waiting" "$(cut -d' ' -f2- turn/log | sed -E 's/[0-9.]+s/Ns/g' | sort)" "normal sh stopped waiting within Ns
+normal sh waited Ns ran Ns exit 0 cpu Ns
+normal sleep ended unseen within Ns"
     free_all
 }
 
@@ -114,10 +114,10 @@ S
 messages() {
     hold
     TURN=terminal "$turn" sleep 0.1 2>told & waiter=$!
-    sees "waiting other, .* 0 ahead: sleep 0.1"
+    sees "waiting normal, .* 0 ahead: sleep 0.1"
     hears "0 ahead"
     sleep 0.6
-    TURN=merge "$turn" sleep 3 2>/dev/null &
+    TURN=high "$turn" sleep 3 2>/dev/null &
     hears "1 ahead"
     sleep 0.6
     free
@@ -201,7 +201,7 @@ busy() {
 
 order() {
     hold
-    for kind in other check merge ci junk; do
+    for kind in low junk ci check high merge; do
         TURN=$kind "$turn" sh -c "echo $kind >>ran" 2>/dev/null &
         sees "waiting.*echo $kind"
     done
@@ -209,7 +209,7 @@ order() {
     sees_not waiting
     free_all
     wait
-    check "merge, check, first come" "$(xargs <ran)" "merge check other ci junk"
+    check "high first, old and unknown words in order, low last" "$(xargs <ran)" "high junk ci check merge low"
 }
 
 cli() {
@@ -308,9 +308,9 @@ P
 
 room() { # Needs a computer that is at least a quarter idle, so it can only tell when a third one starts.
     : >starts
-    kinds=(other) # The last place is for ci.
-    for ((i = 2; i < places; i++)); do kinds+=(other); done
-    kinds+=(ci other)
+    kinds=(normal) # The last place is for high.
+    for ((i = 2; i < places; i++)); do kinds+=(normal); done
+    kinds+=(high normal)
     for kind in "${kinds[@]}"; do
         ((${#more[@]} == 1)) && start=$(now)
         TURN=$kind "$turn" sh -c 'perl -MTime::HiRes=time -e "printf qq(%d\n), time * 1000" >>starts; exec sleep 25' 2>/dev/null & more+=($!)
@@ -321,7 +321,7 @@ room() { # Needs a computer that is at least a quarter idle, so it can only tell
     for ((n = places * 25; n; n--)); do (($(lines starts) >= places)) && break; sleep 0.1; done
     ((places == 2)) && sleep 5
     if [[ $(lines starts) == "$places" ]]; then
-        check "$places run, one of them ci, the next waits" "$("$turn" status | cut -d' ' -f1,2 | sort | uniq -c | xargs)" "1 running ci, $((places - 1)) running other, 1 waiting other,"
+        check "$places run, one of them high, the next waits" "$("$turn" status | cut -d' ' -f1,2 | sort | uniq -c | xargs)" "1 running high, $((places - 1)) running normal, 1 waiting normal,"
         # Between a start and its line some milliseconds pass.
         check "each after the second waited for two quiet seconds" "$(sort -n starts | awk 'NR > 2 && $1 - last < 1900 { early++ } { last = $1 } END { print early + 0 }')" 0
     else

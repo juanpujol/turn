@@ -3,19 +3,11 @@ namespace turn
 
 /// What `TURN` calls a command. `Terminal` is one typed in a terminal, which takes no place.
 @derive(Copy, Eq, Hash)
-pub enum Kind { Merge, Check, Other, Ci, Terminal }
+pub enum Kind { High, Normal, Low, Terminal }
 
-/// The word for `k` in `TURN`, tickets and `log`.
+/// The word for `k` in `status` and `log`.
 pub fn Kind.word(k: Kind) -> str {
-    match k { .Merge => "merge", .Check => "check", .Other => "other", .Ci => "ci", .Terminal => "terminal" }
-}
-
-/// The kind that `word` names.
-pub fn Kind.named(word: str) -> Option<Kind> {
-    for k in [Kind.Merge, Kind.Check, Kind.Other, Kind.Ci, Kind.Terminal] {
-        if k.word() == word { return .Some(k) }
-    }
-    .None
+    match k { .High => "high", .Normal => "normal", .Low => "low", .Terminal => "terminal" }
 }
 
 /// One command in the queue. No two have the same `arrived`, so it also names the ticket.
@@ -34,7 +26,7 @@ pub fn Ticket.age(t: Ticket, now: u64) -> u64 { now.saturating_sub(t.arrived) }
 
 priv fn rank(t: Ticket, now: u64) -> u64 {
     if t.age(now) >= PATIENCE_NS { return 0 }
-    match t.kind { .Merge => 1, .Check => 2, _ => 3 }
+    match t.kind { .High => 1, .Normal => 2, _ => 3 }
 }
 
 /// Whether waiter `a` goes ahead of waiter `b`.
@@ -48,20 +40,20 @@ pub fn before(a: Ticket, b: Ticket, now: u64) -> bool {
 pub fn places(threads: u64) -> u64 { if threads < 8 { 2 } else { 1 + threads / 4 } }
 
 /// The waiter that may start now. Two may always run, more only with `room` and never more than
-/// `places`, which are two at least. The last place is only for ci.
+/// `places`, which are two at least. The last place is only for high.
 pub fn next(tickets: Vec<Ticket>, now: u64, places: u64, room: bool) -> Option<u64> {
     let running: u64 = 0
-    let not_ci: u64 = 0
+    let not_high: u64 = 0
     for t in tickets {
         if t.running && t.kind != .Terminal {
             running += 1
-            if t.kind != .Ci { not_ci += 1 }
+            if t.kind != .High { not_high += 1 }
         }
     }
     if running >= (if room { places } else { 2 }) { return .None }
     let first: Option<u64> = .None
     for i in 0..tickets.len() {
-        if tickets[i].running || (not_ci >= places - 1 && tickets[i].kind != .Ci) { continue }
+        if tickets[i].running || (not_high >= places - 1 && tickets[i].kind != .High) { continue }
         if first is .Some(f) && !before(tickets[i], tickets[f], now) { continue }
         first = .Some(i)
     }
