@@ -1,7 +1,7 @@
 /// The film in the README. Every frame is a drawing computed from its time, so nothing is stored.
 ///
 /// `film FROM TO` writes those frames to stdout as raw RGBA, 1280 x 720; `film` alone writes all.
-/// The numbers in the charts come from measure.sh, on a laptop with 10 processor threads.
+/// The numbers in the charts come from two runs of eight equal jobs on one 10-core laptop.
 namespace film
 
 const FPS: u64 = 50
@@ -19,13 +19,14 @@ const WHITE: str = "#fffdf8"
 const COLORS: [str; 8] = ["#3f73b5", "#d9668f", "#2a9c98", "#8a63bd", "#d88a35", "#5d6b7a", "#7f9440", "#a56a4b"]
 const JOBS: [str; 8] = ["tests", "build", "types", "lint", "tests", "build", "install", "tests"]
 
-/// Measured seconds: a job among eight at once, a job through `turn`, and one job's step in the queue.
-const CROWDED: f32 = 10.8
-const ALONE: f32 = 1.4
-const STEP: f32 = 1.6
+/// Seconds per job. The gaps between pairs illustrate the measured average and last finish.
+const CROWDED: f32 = 12.3
+const PAIRED: f32 = 3.0
+const STARTS: [f32; 4] = [0.0, 3.6, 6.9, 9.9]
+const STATES: u64 = 462_848
 /// The charts: where second 0 is, and how wide a second.
 const ZERO: f32 = 200.0
-const SECOND: f32 = 74.0
+const SECOND: f32 = 63.0
 
 struct Box { x: f32, y: f32, w: f32, h: f32 }
 
@@ -55,6 +56,12 @@ pub fn main() -> u8 {
 /// How far a move that starts at `at` and takes `long` seconds has come, from 0 to 1.
 priv fn go(t: f32, at: f32, long: f32) -> f32 { motion.ease_at(motion.Ease.whip(), (t - at) / long) }
 
+/// A gentler move for the agents crossing the screen.
+priv fn slide(t: f32, at: f32, long: f32) -> f32 {
+    let k = ((t - at) / long).clamp(0.0, 1.0)
+    k * k * (3.0 - 2.0 * k)
+}
+
 /// The same for something that arrives.
 priv fn come(t: f32, at: f32) -> f32 { motion.ease_at(motion.Ease.snap(), (t - at) / 0.7) }
 
@@ -65,9 +72,9 @@ priv fn during(t: f32, from: f32, to: f32) -> f32 {
 
 priv fn mix(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
 
-priv fn walk(a: Spot, b: Spot, k: f32) -> Spot {
-    let hop = (k * motion.TAU / 2.0).sin() * 26.0
-    Spot { x: mix(a.x, b.x, k), y: mix(a.y, b.y, k) - hop, wide: mix(a.wide, b.wide, k) }
+priv fn walk(a: Spot, b: Spot, across: f32, up: f32) -> Spot {
+    let hop = (up * motion.TAU / 2.0).sin() * 26.0
+    Spot { x: mix(a.x, b.x, across), y: mix(a.y, b.y, up) - hop, wide: mix(a.wide, b.wide, up) }
 }
 
 // ---- Drawing ----
@@ -130,6 +137,7 @@ priv fn thousands(value: u64) -> str {
 
 /// One agent: a head with a visor, whose eyes show its mood, an antenna and two legs.
 priv fn agent(mut out: std.bytes.Bytes, i: u64, at: Spot, lean: f32, mood: Mood, t: f32) {
+    if at.wide < 0.02 { return }
     let color = COLORS[i]
     let own = i.to_f32()
     let step = (t * 13.0 + own).sin() * 5.0
@@ -179,7 +187,7 @@ const CHART: f32 = 5.6
 const GROW: f32 = 6.4
 const QUEUE: f32 = 11.6
 const SERVE: f32 = 14.0
-const EACH: f32 = 0.52
+const EACH: f32 = 1.04
 const CHART2: f32 = 18.7
 const GROW2: f32 = 19.6
 const NUMBERS: f32 = 25.6
@@ -189,7 +197,7 @@ priv fn row(i: f32) -> f32 { 196.0 + i * 49.0 }
 
 /// Seconds that have passed in the first and in the second chart.
 priv fn clock1(t: f32) -> f32 { ((t - GROW) / 3.4).clamp(0.0, 1.0) * CROWDED }
-priv fn clock2(t: f32) -> f32 { ((t - GROW2) / 3.4).clamp(0.0, 1.0) * (STEP * 7.0 + ALONE) }
+priv fn clock2(t: f32) -> f32 { ((t - GROW2) / 3.4).clamp(0.0, 1.0) * (STARTS[3] + PAIRED) }
 
 /// How hard they fight, and where that drags the processor.
 priv fn heat(t: f32) -> f32 { go(t, FIGHT, 1.0) * (1.0 - go(t, CHART - 0.2, 0.5)) }
@@ -200,8 +208,8 @@ priv fn dragged(t: f32) -> Spot {
 
 /// Where agent `i` stands around the processor.
 priv fn around(i: u64) -> Spot {
-    let xs: [f32; 8] = [238.0, 158.0, 238.0, 470.0, 810.0, 1042.0, 1122.0, 1042.0]
-    let ys: [f32; 8] = [268.0, 408.0, 548.0, 232.0, 232.0, 268.0, 408.0, 548.0]
+    let xs: [f32; 8] = [238.0, 158.0, 238.0, 450.0, 830.0, 1042.0, 1138.0, 1042.0]
+    let ys: [f32; 8] = [268.0, 408.0, 548.0, 220.0, 220.0, 268.0, 408.0, 548.0]
     Spot { x: xs[i], y: ys[i], wide: 86.0 }
 }
 
@@ -219,22 +227,42 @@ priv fn cables(mut out: std.bytes.Bytes, t: f32) {
     }
 }
 
-priv fn bars(mut out: std.bytes.Bytes, i: f32, t: f32) {
+priv fn bars(mut out: std.bytes.Bytes, i: u64, t: f32) {
+    let y = row(i.to_f32())
     let now1 = clock1(t)
     let one = during(t, GROW - 0.1, QUEUE)
-    rect(mut out, Box { x: ZERO, y: row(i), w: now1 * SECOND, h: 34.0 }, 5.0, if now1 > 5.0 { RED } else { GOLD }, one)
+    rect(mut out, Box { x: ZERO, y, w: now1 * SECOND, h: 34.0 }, 5.0, if now1 > 5.0 { RED } else { GOLD }, one)
     let two = during(t, GROW2 - 0.1, NUMBERS - 0.2)
-    let start = i * STEP
-    let ran = (clock2(t) - start).clamp(0.0, ALONE)
+    let start = STARTS[i / 2]
+    let ran = (clock2(t) - start).clamp(0.0, PAIRED)
     // The thin line: the agent is waiting.
-    rect(mut out, Box { x: ZERO, y: row(i) + 15.0, w: clock2(t).min(start) * SECOND - 5.0, h: 3.0 }, 1.5, SOFT, 0.55 * two)
-    rect(mut out, Box { x: ZERO + start * SECOND, y: row(i), w: ran * SECOND, h: 34.0 }, 5.0, GREEN, two)
+    rect(mut out, Box { x: ZERO, y: y + 15.0, w: clock2(t).min(start) * SECOND - 5.0, h: 3.0 }, 1.5, SOFT, 0.55 * two)
+    rect(mut out, Box { x: ZERO + start * SECOND, y, w: ran * SECOND, h: 34.0 }, 5.0, GREEN, two)
+}
+
+/// First jump up, then across the pins. On the far side, land in two rows.
+priv fn serve(p: Spot, i: u64, t: f32, bob: f32) -> Spot {
+    let first = i % 2 == 0
+    let up = slide(t, 0.0, 0.22)
+    let across = slide(t, 0.12, 0.32)
+    let work = Spot {
+        x: mix(p.x, if first { 876.0 } else { 764.0 }, across),
+        y: mix(p.y, 377.0 - ((t * 24.0 + i.to_f32()).sin() * 5.0).abs(), up),
+        wide: mix(p.wide, 76.0, across)
+    }
+    let leave = t - (if first { 0.86 } else { 0.98 })
+    let out = slide(leave, 0.0, 0.28)
+    Spot {
+        x: mix(work.x, 1031.0 + (i / 2).to_f32() * 64.0, out),
+        y: mix(work.y, (if first { 294.0 } else { 462.0 }) - bob, slide(leave, 0.21, 0.18)),
+        wide: mix(work.wide, 46.0, out)
+    }
 }
 
 priv fn player(mut out: std.bytes.Bytes, i: u64, t: f32) {
     let own = i.to_f32()
     let ring = around(i)
-    let away = Spot { x: if ring.x < 640.0 { -90.0 } else { 1370.0 }, ..ring }
+    let away = Spot { x: if ring.x < 640.0 { 0.0 } else { 1280.0 }, y: ring.y, wide: 0.0 }
     let c = dragged(t)
     // They lean back against the processor's pull.
     let pull = heat(t)
@@ -244,37 +272,42 @@ priv fn player(mut out: std.bytes.Bytes, i: u64, t: f32) {
         y: ring.y + (c.y - 408.0) * 0.5 + (t * 27.0 + own).sin() * 4.0 * pull,
         ..ring
     }
-    let beside = Spot { x: ZERO - 44.0, y: row(own) + 15.0, wide: 40.0 }
-    let served = SERVE + own * EACH
-    let called = ((t - SERVE) / EACH + 1.0).clamp(0.0, 8.0).floor()
-    let gone = (called - 1.0 + go(t, SERVE + (called - 1.0) * EACH, 0.3)).max(0.0)
+    let beside = Spot { x: ZERO - 44.0, y: row(own) + 15.0, wide: 35.0 }
+    let pair = (i / 2).to_f32()
+    let served = SERVE + pair * EACH
+    let called = ((t - SERVE) / EACH).clamp(0.0, pair)
+    let gone = 2.0 * (called.floor() + slide(called, called.floor() + 0.12, 0.36))
     let bob = ((t * 5.0 + own * 0.8).sin() * 3.0).abs()
     let line = Spot { x: 604.0 - (own - gone) * 74.0, y: 562.0 - bob, wide: 58.0 }
-    let works = Spot { x: 820.0, y: 378.0 - ((t * 24.0).sin() * 5.0).abs(), wide: 76.0 }
-    let done = Spot { x: 1040.0 + (own % 4.0) * 58.0, y: 478.0 + (if own >= 4.0 { 84.0 } else { 0.0 }) - bob, wide: 46.0 }
 
-    let p = walk(away, fight, motion.ease_at(motion.Ease.snap(), (t - ARRIVE - own * 0.08) / 0.8))
-    p = walk(p, beside, go(t, CHART + own * 0.03, 0.8))
-    p = walk(p, line, go(t, QUEUE + own * 0.05, 0.9))
-    p = walk(p, works, go(t, served, 0.28))
-    p = walk(p, done, go(t, served + EACH - 0.02, 0.32))
-    p = walk(p, beside, go(t, CHART2 + own * 0.03, 0.8))
-    p = walk(p, Spot { x: -90.0 - own * 20.0, ..beside }, go(t, NUMBERS - 0.6 + own * 0.02, 0.5))
+    let arrival = if i == 3 { 0.0 } else if i == 0 { 3.0 } else { own }
+    let k = slide(t, ARRIVE + arrival * 0.08, 0.4)
+    let p = walk(away, fight, k, k)
+    let at = CHART + own * 0.025
+    p = walk(p, beside, slide(t, at, 0.64), slide(t, at, 0.54))
+    // Spread out before turning the column into a line.
+    p = walk(p, line, slide(t, QUEUE, 0.74), slide(t, QUEUE + 0.34, 0.76))
+    p = serve(p, i, t - served, bob)
+    let back = CHART2 + own * 0.04
+    p = walk(p, beside, slide(t, back, 0.66), slide(t, back, 0.58))
+    let exit = 1.0 - slide(t, NUMBERS - 0.6 + own * 0.02, 0.36)
+    p.x *= exit
+    p.wide *= exit
 
     let mood = if t < FIGHT - 0.3 { Mood.Calm }
         else if t < CHART + 0.4 { Mood.Angry }
         else if t < QUEUE + 0.5 { if clock1(t) > 5.0 { Mood.Lost } else { Mood.Angry } }
         else if t < CHART2 + 0.6 { if t > served + 0.2 { Mood.Happy } else { Mood.Calm } }
-        else if clock2(t) >= own * STEP + ALONE - 0.05 { Mood.Happy } else { Mood.Calm }
+        else if clock2(t) >= STARTS[i / 2] + PAIRED - 0.05 { Mood.Happy } else { Mood.Calm }
     if t < NUMBERS + 0.3 { agent(mut out, i, p, side * pull * (13.0 + (t * 19.0 + own).sin() * 5.0), mood, t) }
-    let label = during(t, ARRIVE + 0.6, CHART - 0.1)
+    let label = during(t, ARRIVE + 0.9, CHART - 0.1)
     // Beside the two at the top, whose feet are over the processor.
     let dx: f32 = if i == 3 { -58.0 } else if i == 4 { 58.0 } else { 0.0 }
     let dy: f32 = if dx == 0.0 { 84.0 } else { 8.0 }
     let part: f32 = if i == 3 { 1.0 } else if i == 4 { 0.0 } else { 0.5 }
     write(mut out, JOBS[i], fight.x + dx, fight.y + dy, 24.0, SOFT, false, part, label)
     // The number that turn gave it.
-    let held = during(t, QUEUE + 1.3 + own * 0.05, served + EACH)
+    let held = during(t, QUEUE + 1.3 + own * 0.05, served + 0.12)
     if held > 0.0 {
         let slip = Box { x: p.x - 24.0, y: p.y - p.wide - 38.0, w: 48.0, h: 34.0 }
         ticket(mut out, slip, 5.0, GOLD, held)
@@ -284,8 +317,8 @@ priv fn player(mut out: std.bytes.Bytes, i: u64, t: f32) {
 
 /// The seconds under a chart.
 priv fn axis(mut out: std.bytes.Bytes, alpha: f32) {
-    write(mut out, "measured on a 10-core laptop", 1080.0, 154.0, 20.0, SOFT, false, 1.0, alpha)
-    for s in 0..7 {
+    write(mut out, "8 equal jobs on the same 10-core laptop", 1080.0, 154.0, 20.0, SOFT, false, 1.0, (alpha * 2.0 - 1.0).max(0.0))
+    for s in 0..8 {
         let x = ZERO + s.to_f32() * 2.0 * SECOND
         rect(mut out, Box { x: x - 1.0, y: 184.0, w: 2.0, h: 404.0 }, 0.0, LINE, alpha)
         write(mut out, "${s * 2} s", x, 620.0, 22.0, SOFT, false, 0.5, alpha)
@@ -302,7 +335,7 @@ priv fn draw(t: f32) -> std.bytes.Bytes {
     chart_one(mut out, t)
     queue(mut out, t)
     chart_two(mut out, t)
-    for i in 0..8 { bars(mut out, i.to_f32(), t) }
+    for i in 0..8 { bars(mut out, i, t) }
     over(mut out, t)
     for i in 0..8 { player(mut out, i, t) }
     numbers(mut out, t)
@@ -336,55 +369,57 @@ priv fn over(mut out: std.bytes.Bytes, t: f32) {
     let x = ZERO + 5.0 * SECOND
     let drop = come(t, CHART + 0.8)
     rect(mut out, Box { x: x - 2.0, y: 176.0, w: 4.0, h: 412.0 * drop }, 2.0, INK, during(t, CHART + 0.8, to))
-    write(mut out, "time limit", x, 166.0, 23.0, INK, true, 0.5, during(t, CHART + 0.9, to))
+    write(mut out, "5 s limit", x, 166.0, 23.0, INK, true, 0.5, during(t, CHART + 0.9, to))
     say(mut out, t, 10.0, to, "8 of 8 miss the time limit", 640.0, 678.0, 36.0, RED, 0.5)
 }
 
-/// The line, the processor and the number that is called.
+/// The line, the processor and the two numbers that are called.
 priv fn queue(mut out: std.bytes.Bytes, t: f32) {
     let to = CHART2 + 0.1
     let typed = "turn npm test"
     let shown = ((t - 12.2) / 0.06).clamp(0.0, 13.0).to_u64()
     let here = during(t, 12.0, to)
-    rect(mut out, Box { x: 100.0, y: 74.0, w: 460.0, h: 84.0 }, 14.0, INK, here)
-    write(mut out, "$$", 132.0, 130.0, 42.0, GOLD, true, 0.0, here)
-    write(mut out, typed[..shown], 182.0, 130.0, 42.0, WHITE, true, 0.0, here)
-    if (t * 2.4).sin() > 0.0 { rect(mut out, Box { x: 184.0 + shown.to_f32() * 25.2, y: 94.0, w: 4.0, h: 44.0 }, 0.0, GOLD, here) }
-    say(mut out, t, 13.1, to, "Everybody gets a number.", 100.0, 236.0, 34.0, INK, 0.0)
-    say(mut out, t, 13.5, to, "One works, the others wait.", 100.0, 284.0, 34.0, INK, 0.0)
+    rect(mut out, Box { x: 100.0, y: 74.0, w: 556.0, h: 84.0 }, 14.0, INK, here)
+    write(mut out, "agent $$", 126.0, 130.0, 40.0, GOLD, true, 0.0, here)
+    write(mut out, typed[..shown], 318.0, 130.0, 40.0, WHITE, true, 0.0, here)
+    if (t * 2.4).sin() > 0.0 { rect(mut out, Box { x: 320.0 + shown.to_f32() * 24.0, y: 94.0, w: 4.0, h: 44.0 }, 0.0, GOLD, here) }
+    say(mut out, t, 13.1, to, "Everybody gets a number.", 100.0, 212.0, 34.0, INK, 0.0)
+    say(mut out, t, 13.5, to, "Two work. The others wait.", 100.0, 260.0, 34.0, INK, 0.0)
+    say(mut out, t, 14.4, to, "More only if the processor has room.", 100.0, 304.0, 24.0, SOFT, 0.0)
 
-    let step = ((t - SERVE) / EACH).clamp(0.0, 7.999)
-    let working = t > SERVE && t < SERVE + 8.0 * EACH
-    let load = if working { step - step.floor() } else { 0.0 }
+    let step = ((t - SERVE) / EACH).clamp(0.0, 4.0)
+    let working = t >= SERVE && step < 4.0
+    let load = if working { ((step - step.floor() - 0.3) / 0.6).clamp(0.0, 1.0) } else { 0.0 }
     let grown = come(t, 12.3) * (1.0 - go(t, CHART2 - 0.1, 0.4))
     chip(mut out, 820.0, 534.0, 0.92 * grown, 0.0, load, GREEN, if working { 1.0 } else { 0.0 })
 
     let sign = during(t, 12.8, to)
     rect(mut out, Box { x: 706.0, y: 74.0, w: 228.0, h: 118.0 }, 14.0, INK, sign)
     write(mut out, "now serving", 820.0, 104.0, 22.0, WHITE, false, 0.5, sign)
-    write(mut out, if t < SERVE { "–" } else { "${step.floor().to_u64() + 1}" }, 820.0, 174.0, 72.0, GOLD, true, 0.5, sign)
-    write(mut out, "done", 1127.0, 402.0, 24.0, SOFT, false, 0.5, sign)
+    let first = 2 * step.floor().to_u64() + 1
+    write(mut out, if working { "$first & ${first + 1}" } else { "–   –" }, 820.0, 172.0, 62.0, GOLD, true, 0.5, sign)
+    write(mut out, "done", 1127.0, 222.0, 24.0, SOFT, false, 0.5, sign)
 }
 
 priv fn chart_two(mut out: std.bytes.Bytes, t: f32) {
     let to = NUMBERS - 0.2
     axis(mut out, during(t, CHART2 + 0.5, to))
     say(mut out, t, CHART2 + 0.3, to, "With turn", ZERO, 120.0, 44.0, INK, 0.0)
-    say(mut out, t, CHART2 + 0.5, to, "${tenths(clock2(t).min(ALONE))} s per job", 1080.0, 120.0, 44.0, GREEN, 1.0)
+    say(mut out, t, CHART2 + 0.5, to, "${tenths(clock2(t).min(PAIRED))} s per job", 1080.0, 120.0, 44.0, GREEN, 1.0)
     // How long the first job could have run.
     let limit = during(t, GROW2 + 0.6, to)
     frame(mut out, Box { x: ZERO, y: row(0.0), w: 5.0 * SECOND, h: 34.0 }, 5.0, INK, 3.0, limit)
-    write(mut out, "time limit", ZERO + 5.0 * SECOND + 14.0, row(0.0) + 25.0, 23.0, INK, true, 0.0, limit)
+    write(mut out, "5 s limit", ZERO + 5.0 * SECOND + 14.0, row(0.0) + 25.0, 23.0, INK, true, 0.0, limit)
     say(mut out, t, 22.7, to, "0 of 8 miss it", ZERO, 678.0, 36.0, GREEN, 0.0)
     say(mut out, t, 23.1, to, "average result", 600.0, 654.0, 22.0, SOFT, 0.0)
-    say(mut out, t, 23.1, to, "10.8 → 7.0 s", 600.0, 687.0, 30.0, GREEN, 0.0)
+    say(mut out, t, 23.1, to, "12.3 → 8.1 s", 600.0, 687.0, 30.0, GREEN, 0.0)
     say(mut out, t, 23.4, to, "whole batch", 880.0, 654.0, 22.0, SOFT, 0.0)
-    say(mut out, t, 23.4, to, "10.8 → 12.6 s", 880.0, 687.0, 30.0, INK, 0.0)
+    say(mut out, t, 23.4, to, "12.3 → 12.9 s", 880.0, 687.0, 30.0, INK, 0.0)
 }
 
 priv fn numbers(mut out: std.bytes.Bytes, t: f32) {
     let to = END
-    say(mut out, t, NUMBERS - 0.25, to, "Small, and checked", 640.0, 120.0, 48.0, INK, 0.5)
+    say(mut out, t, NUMBERS - 0.15, to, "Small, and checked", 640.0, 120.0, 48.0, INK, 0.5)
     for k in 0..4 {
         let at = NUMBERS - 0.05 + k.to_f32() * 0.16
         let up = motion.ease_at(motion.Ease.glide(), (t - at) / 1.5)
@@ -394,10 +429,10 @@ priv fn numbers(mut out: std.bytes.Bytes, t: f32) {
         rect(mut out, Box { x, y, w: 520.0, h: 220.0 }, 18.0, WHITE, alpha)
         rect(mut out, Box { x, y: y + 34.0, w: 8.0, h: 152.0 * up }, 0.0, if k == 3 { GREEN } else { GOLD }, alpha)
         let (value, words) = match k {
-            0 => ("2 ms", "added to a command"),
+            0 => ("2", "jobs can always run"),
             1 => ("0", "background services"),
             2 => ("${tenths(0.6 * up)} MB", "the whole program"),
-            _ => (thousands((71803.0 * up).to_u64()), "states checked: no overload"),
+            _ => (thousands((STATES.to_f32() * up).to_u64()), "states checked"),
         }
         write(mut out, value, x + 44.0, y + 116.0, 80.0, INK, true, 0.0, alpha)
         write(mut out, words, x + 46.0, y + 172.0, 26.0, SOFT, false, 0.0, alpha)
@@ -413,10 +448,10 @@ priv fn end(mut out: std.bytes.Bytes, t: f32) {
     say(mut out, t, END + 0.4, to, "Many agents, one computer: take turns.", 640.0, 382.0, 38.0, INK, 0.5)
     for i in 0..8 {
         let own = i.to_f32()
-        let come_in = motion.ease_at(motion.Ease.snap(), (t - END - 0.2 - (7.0 - own) * 0.07) / 0.9)
+        let come_in = slide(t, END + 0.2 + (7.0 - own) * 0.07, 0.68)
         // A wave runs through the line.
         let up = ((t - END - 1.2) * 4.2 - own * 0.55).sin().max(0.0) * 30.0 * go(t, END + 1.0, 0.4)
-        if t > END { agent(mut out, i, Spot { x: mix(-120.0, 276.0 + own * 104.0, come_in), y: 566.0 - up, wide: 74.0 }, 0.0, Mood.Happy, t) }
+        if t > END { agent(mut out, i, Spot { x: (276.0 + own * 104.0) * come_in, y: 566.0 - up, wide: 74.0 * come_in }, 0.0, Mood.Happy, t) }
     }
     say(mut out, t, END + 0.8, to, "Linux and macOS, written in Blood", 640.0, 432.0, 26.0, SOFT, 0.5)
 }
