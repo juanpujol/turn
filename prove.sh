@@ -80,12 +80,13 @@ other sleep ended unseen within Ns"
     free_all
 }
 
-keys() { # Types Ctrl+C after half a second into a real terminal that runs $1.
-    { sleep 0.5; printf '\003'; sleep 0.7; } | in_terminal "$1"
+keys() { # Types Ctrl+C or the given key after half a second into a real terminal that runs $1.
+    { sleep 0.5; printf '%b' "${2:-\003}"; sleep 0.7; } | in_terminal "$1"
 }
 terminal() {
     cat >counts <<'S'
 trap 'n=$((n+1))' INT
+trap '' QUIT
 test -t 0 && test -t 1 && echo tty
 for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.1; done
 echo "ints=$n"
@@ -95,6 +96,8 @@ S
     check "Ctrl+C while running: exit code, one signal" "$code $(tr -cd 'a-z0-9=' <<<"$out")" "9 ttyints=1"
     keys "$turn sleep 5" >/dev/null
     check "Ctrl+C ends a command that does not catch it" $? 130
+    keys "$turn sh counts" '\034' >/dev/null
+    check 'Ctrl+\ waits for a command that ignores it' $? 9
     hold
     out=$(keys "$turn echo ran </dev/null"); code=$?
     check "Ctrl+C while waiting: exit code, command not run" "$code $(grep -c '^ran' <<<"$out")" "130 0"
@@ -104,7 +107,7 @@ S
     free
     free_all
     wait
-    check "a terminal command is in log with its parents" "$(grep -c 'terminal [a-z]* waited 0.0s ran [0-9.]*s exit [0-9]* cpu [0-9.]*s: .*script' turn/log)" 3
+    check "a terminal command is in log with its parents" "$(grep -c 'terminal [a-z]* waited 0.0s ran [0-9.]*s exit [0-9]* cpu [0-9.]*s: .*script' turn/log)" 4
 }
 
 messages() {
@@ -185,7 +188,8 @@ broken() {
     free_all
 }
 busy() {
-    "$turn" true
+    "$turn" perl -e 'open F, "+<", shift and flock F, 2 or die; fork or sleep 1' turn/.queue.lock
+    check "run time excludes the wait to log" "$(awk '{ print ($9 == 0 && $7+0 < 0.9) }' turn/log)" 1
     perl -e 'open F, "+<", shift; flock F, 2; sleep 3' turn/.queue.lock &
     sleep 0.2
     start=$(now)
@@ -280,12 +284,16 @@ codes() {
 
 work() { # Two grandchildren. The sum needs both whole and fractional seconds.
     cat >busy <<'P'
-for (1 .. 2) { fork or do { while ((times)[0] < 0.7) { $x++ for 1 .. 50000 } exit } }
+for (1 .. 2) { fork or do {
+    -e "/" while (times)[1] < 0.3;
+    while ((times)[0] < 0.55) { $x++ for 1 .. 50000 }
+    exit
+} }
 1 while wait > 0;
 P
     "$turn" sh -c 'perl busy; true'
-    check "log has elapsed time and the processor time of both children" \
-        "$(awk '{ print ($7+0 >= 0.6 && $11+0 >= 1.3 && $11+0 < 1.9) }' turn/log)" 1
+    check "log has elapsed time and the processor time of both children ($(cut -d' ' -f6,7,10,11 turn/log))" \
+        "$(awk '{ print ($7+0 >= 0.6 && $11+0 >= 1.5 && $11+0 < 2) }' turn/log)" 1
     check "stats sums it up" "$("$turn" stats | grep -c "^1 commands since\|^they ran .* and used\|^  sh: .* in 1 commands")" 3
 }
 

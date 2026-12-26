@@ -63,6 +63,8 @@ test "queue: a waiter hears what runs and goes when the place is free" {
             let c = enter(DIR, .Merge, "vitest", "")?
             defer c.leave()
             assert told(a)? == "1 ahead of me, x, pnpm"
+            let t = enter(DIR, .Terminal, "editor", "")?
+            defer t.leave()
             assert told(c)? == "0 ahead of me, x, pnpm"
         }
         assert told(a)? == "go"

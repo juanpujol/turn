@@ -3,6 +3,7 @@ namespace turn
 test "stats: sums up a log and leaves out what it cannot read" {
     let log = """
         01-02T03:04:04Z other cut waited 1.0s ran 2.0s exit 0 cpu 3.0s
+        01-02T03:04:04Z other cut ended unseen within 75s
         2026-01-02T03:04:05Z check waited 0s
         2026-01-02T03:04:06Z other old waited 9s ran 9s exit 0
         2026-01-02T03:04:08Z check a waited 1.0s ran 2.0s exit 1 cpu 2.5s
