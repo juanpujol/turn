@@ -2,11 +2,11 @@
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org), versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## [0.3.0](https://github.com/juanpujol/turn/compare/v0.2.0...v0.3.0) (2026-12-27)
 
 ### Breaking changes
 
-- Update while nothing runs or waits. Old and new versions count places differently, so a place can stay empty while both are in use.
+- Update while nothing runs or waits. Old and new versions do not see each other's commands, so too many can run while both are in use.
 - Only `TURN=high` and `TURN=low` change the rank. All other values, including `merge`, `check` and `ci`, now mean normal. Replace `TURN=merge` and `TURN=ci` with `TURN=high` for work that should go first and may take the last place. Until you do, nobody uses the last place, and below 8 threads commands run one at a time. Drop `TURN=check`. Use `TURN=low` to go last. The log and `turn status` now say `high`, `normal` or `low` for queued commands.
 
 ### Features

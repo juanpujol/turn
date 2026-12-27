@@ -93,9 +93,7 @@ pub fn enter(dir: str, kind: Kind, command: str, from: str) -> Place
         std.sys.Fs.write_all(file, "$RUNS${kind.word()}\n$text ($from)")?
         stir(dir)
     } else {
-        // Keep the ticket words so older waiters see us in the same order.
-        let word = match kind { .High => "merge", .Normal => "check", _ => "other" }
-        std.sys.Fs.write_all(file, "$WAITS$word\n$text")?
+        std.sys.Fs.write_all(file, "$WAITS${kind.word()}\n$text")?
     }
     Place { arrived, file }
 }
@@ -207,9 +205,7 @@ priv fn parse(arrived: u64, text: str) -> Option<Ticket> {
     let running = text.starts_with(RUNS)
     if !running && !text.starts_with(WAITS) { return .None }
     let kind: Kind = match text[RUNS.len()..end] {
-        "merge" => .High, "check" => .Normal, "other" => .Low,
-        // Old ci waits alongside other but can take the last place.
-        "ci" => if running { .High } else { .Low },
+        "high" => .High, "normal" => .Normal, "low" => .Low,
         "terminal" if running => .Terminal,
         _ => return .None,
     }

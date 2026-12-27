@@ -16,7 +16,7 @@ Nobody learns anything. Agents and CI run the same commands as today; each proje
 
 ## How
 - No background service. Each command has one ticket file in a folder of the user's own and its `turn` keeps a kernel lock on it. Lock gone means owner dead, so a dead process never needs cleanup. This also works between containers.
-- Each waiter asks "is it me?" four times a second. Tickets keep the old rank words, so old and new versions agree on the order. They can disagree on the number of places. `turn` stays the parent of the command, so leftover children never keep a place.
+- Each waiter asks "is it me?" four times a second. `turn` stays the parent of the command, so leftover children never keep a place.
 - While waiting: one line on stderr at the start and one when the number ahead changes.
 - `log` in the same folder gets one line per command when it ends: when it arrived, rank, program name, seconds waited, seconds run and exit code, or that it stopped waiting or ended unseen. For terminal commands also the parent programs, so an agent that gets in that way can be seen.
 - "Who goes next" is one pure function. Blood's `verify` checks every state four commands can reach with 2, 3 and 4 places. The queue stays within its limit, a third starts only with room, and no place stays empty while a waiter could use it. Everybody gets a turn if jobs end, waiters keep asking and time passes. Room can come and go at any time. A separate test checks the limit and the `high` place for 2 to 33 places.

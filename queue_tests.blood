@@ -90,7 +90,7 @@ test "queue: whoever finds a ticket without a lock deletes it" {
 }
 
 test "queue: junk does not stop it" {
-    for junk in ["", "junk", "waits nonsense\nx", "waits terminal\nx"] {
+    for junk in ["", "junk", "waits nonsense\nx", "waits check\nx", "waits terminal\nx"] {
         provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
             begin()?
             std.sys.Fs.make_dir_all("$DIR/2")?
@@ -401,8 +401,8 @@ test "queue: only high and low change the rank" {
     for word in ["", "normal", "merge", "check", "ci", "other", "terminal", "HIGH", "junk"] { assert requested(word) == .Normal }
 }
 
-test "queue: old and new waiters see the same line" {
-    for (word, kind) in [("merge", Kind.High), ("check", .Normal), ("other", .Low)] {
+test "queue: a ticket says its rank and whether it runs" {
+    for (word, kind) in [("high", Kind.High), ("normal", .Normal), ("low", .Low)] {
         provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
             begin()?
             let a = enter(DIR, kind, "a", "")?
@@ -412,8 +412,6 @@ test "queue: old and new waiters see the same line" {
             assert std.sys.Fs.read_text("$DIR/${a.arrived}")? == "runs. $word\na"
         }
     }
-    assert parse(1, "waits ci\na") is .Some(w) && w.kind == .Low
-    assert parse(1, "runs. ci\na") is .Some(r) && r.kind == .High
 }
 
 test "queue: a name from the caller becomes one short word" {
