@@ -14,7 +14,7 @@ Only if the download succeeds, read the file at the printed path, then run it wi
 
 Run `command -v turn` the way you normally run commands.
 
-If it prints nothing, write `"$HOME/.local/bin/turn"` instead of `turn` everywhere below: in the text of step 3, in all its examples, and twice in step 4. This works without changing a shell startup file. Many agents start a fresh shell for each command and never read those files.
+If it prints nothing, write `"$HOME/.local/bin/turn"` instead of `turn` everywhere below: in the text of step 3, in all its examples, and in every command of step 4. Ignore the PATH line the installer prints: this works without changing a shell startup file. Many agents start a fresh shell for each command and never read those files.
 
 ## 3. Tell the agents
 
