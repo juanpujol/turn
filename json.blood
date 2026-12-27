@@ -1,0 +1,56 @@
+/// `turn status --json`: the queue and its last 24 hours, for other programs. New fields can come;
+/// `version` changes when one of these goes or gets another meaning.
+namespace turn
+
+@derive(std.Json)
+struct Entry {
+    id: str
+    /// Not known when it counts in another container.
+    pid: Option<u64>
+    state: str
+    rank: str
+    arrived_ms: i64
+    /// Only while it waits.
+    ahead: Option<u64>
+    command: str
+    program: str
+}
+
+@derive(std.Json)
+struct Answer { version: u64, places: u64, commands: Vec<Entry>, day: Day }
+
+/// One line. `me` is the process that asks, as `me()` tells it.
+pub fn status_json(dir: str, me: str) -> str needs { std.sys.Fs, std.sys.Clock, Processor } fails { std.sys.IoError } {
+    let (all, now) = line(dir)?
+    // From here on nobody has to wait for us.
+    let wall = std.sys.Clock.wall().ns
+    let commands: Vec<Entry> = []
+    let waits: Vec<Ticket> = []
+    for t in all { if t.running { commands.push(entry(t, .None, wall - t.age(now).to_i64(), me)) } else { waits.push(t.clone()) } }
+    waits.sort_by({ a, b => if before(a, b, now) { .Less } else { .Greater } })
+    for i in 0..waits.len() { commands.push(entry(waits[i], .Some(i), wall - waits[i].age(now).to_i64(), me)) }
+    let from = std.time.format_rfc3339(std.time.Timestamp { ns: (wall / 1_000_000_000 - 86_400) * 1_000_000_000 })
+    let answer = Answer { version: 1, places: places(Processor.load().threads), commands, day: last_day(history(dir)?, from) }
+    "${std.json.encode(answer)}\n"
+}
+
+priv fn entry(t: Ticket, ahead: Option<u64>, arrived: i64, me: str) -> Entry {
+    Entry {
+        id: "${t.arrived}"
+        pid: pid_for(me, t.owner)
+        state: if t.running { "running" } else { "waiting" }
+        rank: t.kind.word()
+        arrived_ms: arrived / 1_000_000
+        ahead
+        command: t.command.clone()
+        program: program(t)
+    }
+}
+
+/// The number in `owner` when it means the same process to `me`.
+priv fn pid_for(me: str, owner: str) -> Option<u64> {
+    let mine = me.split(" ")
+    let its = owner.split(" ")
+    if its.len() != 2 || mine.len() != 2 || its[1] != mine[1] { return .None }
+    .Some(std.num.parse_u64(its[0]) catch { _ => return .None })
+}

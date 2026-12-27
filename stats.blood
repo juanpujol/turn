@@ -4,6 +4,40 @@ namespace turn
 /// What the commands with one program name have in common. Times are in tenths of a second.
 struct Sum { name: str, count: u64 = 0, ran: u64 = 0, cpu: u64 = 0 }
 
+/// A line of a command that ended, when it is whole and has a processor time.
+struct Ended { since: str, name: str, wait: u64, ran: u64, cpu: u64 }
+
+priv fn ended(line: str) -> Option<Ended> {
+    // WHEN KIND PROGRAM waited 1.0s ran 2.0s exit 0 cpu 3.0s
+    let w = line.split(" ")
+    // The start of the log window can cut through the arrival time.
+    if w.len() < 11 || w[0].len() != 20 || w[3] != "waited" || w[5] != "ran" || w[7] != "exit" || w[9] != "cpu" { return .None }
+    let .Some(wait) = parse_tenths(w[4]) else { return .None }
+    let .Some(ran) = parse_tenths(w[6]) else { return .None }
+    let .Some(cpu) = parse_tenths(w[10]) else { return .None }
+    .Some(Ended { since: w[0].clone(), name: w[2].clone(), wait, ran, cpu })
+}
+
+/// The commands that ended and had arrived at `from` or later, how many of them waited a second or
+/// more, and the wait in the middle of those.
+@derive(std.Json, Eq)
+pub struct Day { pub commands: u64 = 0, pub waited: u64 = 0, pub median_wait_ms: Option<u64> = .None }
+
+pub fn last_day(log: str, from: str) -> Day {
+    let d = Day {}
+    let waits: Vec<u64> = []
+    for line in log.lines() {
+        if line.len() < 20 || line[..20].cmp(from) is .Less { continue }
+        let .Some(e) = ended(line) else { continue }
+        d.commands += 1
+        if e.wait >= 10 { waits.push(e.wait * 100) }
+    }
+    waits.sort()
+    d.waited = waits.len()
+    if d.waited > 0 { d.median_wait_ms = .Some(waits[d.waited / 2]) }
+    d
+}
+
 /// Sums up the lines of `log` that are whole and have a processor time. Counts those of commands that
 /// nobody saw end. Leaves out the rest, such as lines of older versions.
 pub fn stats(log: str) -> str {
@@ -15,23 +49,19 @@ pub fn stats(log: str) -> str {
     let waited: u64 = 0
     let longest: u64 = 0
     for line in log.lines() {
-        // WHEN KIND PROGRAM waited 1.0s ran 2.0s exit 0 cpu 3.0s
-        let w = line.split(" ")
-        // The start of the log window can cut through the arrival time.
-        if w[0].len() != 20 { continue }
-        if w.len() == 7 && w[5] == "within" { unseen += 1 }
-        if w.len() < 11 || w[3] != "waited" || w[5] != "ran" || w[7] != "exit" || w[9] != "cpu" { continue }
-        let .Some(wait) = parse_tenths(w[4]) else { continue }
-        let .Some(ran) = parse_tenths(w[6]) else { continue }
-        let .Some(cpu) = parse_tenths(w[10]) else { continue }
-        if since == "" || w[0].cmp(since) is .Less { since = w[0].clone() }
-        if wait >= 10 { waiting += 1 }
-        waited += wait
-        if wait > longest { longest = wait }
-        all.add(ran, cpu)
-        let i = sums.find_index({ s => s.name == w[2] }) ?? sums.len()
-        if i == sums.len() { sums.push(Sum { name: w[2].clone() }) }
-        sums[i].add(ran, cpu)
+        let .Some(e) = ended(line) else {
+            let w = line.split(" ")
+            if w.len() == 7 && w[0].len() == 20 && w[5] == "within" { unseen += 1 }
+            continue
+        }
+        if since == "" || e.since.cmp(since) is .Less { since = e.since.clone() }
+        if e.wait >= 10 { waiting += 1 }
+        waited += e.wait
+        if e.wait > longest { longest = e.wait }
+        all.add(e.ran, e.cpu)
+        let i = sums.find_index({ s => s.name == e.name }) ?? sums.len()
+        if i == sums.len() { sums.push(Sum { name: e.name.clone() }) }
+        sums[i].add(e.ran, e.cpu)
     }
     if all.count == 0 { return "nothing to sum up yet\n" }
     let out = "${all.count} commands since $since, and $unseen that nobody saw end\n"

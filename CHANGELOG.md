@@ -2,6 +2,12 @@
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org), versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Features
+
+- `turn status --json` tells other programs what runs, what waits and how the last 24 hours went
+
 ## [0.3.1](https://github.com/juanpujol/turn/compare/v0.3.0...v0.3.1) (2026-12-27)
 
 ### Bug Fixes

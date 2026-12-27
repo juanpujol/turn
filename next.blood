@@ -16,6 +16,8 @@ pub struct Ticket {
     pub kind: Kind
     pub running: bool
     pub command: str = ""
+    /// The process of its `turn`, as `me` tells it, or "".
+    pub owner: str = ""
 }
 
 /// After waiting this long a command goes ahead of all ranks.

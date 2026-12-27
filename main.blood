@@ -2,7 +2,7 @@
 /// `turn stats` sums up the log.
 namespace turn
 
-const USAGE: str = "turn <command>   wait for a place, then run the command\nturn status      what runs and what waits\nturn stats       what ran, how long it waited and what it used"
+const USAGE: str = "turn <command>   wait for a place, then run the command\nturn status      what runs and what waits; --json for programs\nturn stats       what ran, how long it waited and what it used"
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, System, RealProcessor, Messages } {
@@ -12,12 +12,13 @@ pub fn main() -> u8 {
             return 2
         }
         if args.len() == 1 && (args[0] == "status" || args[0] == "stats") { return print(args[0]) }
+        if args == ["status", "--json"] { return print("status --json") }
         let above = parents()
         let dir = folder()
         let from = plain(std.text.join(above, " < "))
         // Inside a job, waiting for a place this same job holds would never end.
         let place: Option<Place> = if above.contains("turn") { .None } else {
-            try { .Some(wait_turn(dir, args, from)?) } catch {
+            try { .Some(wait_turn(dir, args, from, me())?) } catch {
                 e => {
                     warn("running without a place, the queue is broken", e)
                     .None
@@ -58,9 +59,13 @@ priv fn warn(what: str, e: std.sys.IoError) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("turn: $what: ${plain("$e")}")
 }
 
-priv fn print(what: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, System } {
+priv fn print(what: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, System, Processor } {
     try {
-        std.sys.Stdio.write_out(if what == "status" { status(folder())? } else { stats(history(folder())?) })?
+        std.sys.Stdio.write_out(match what {
+            "status" => status(folder())?,
+            "stats" => stats(history(folder())?),
+            _ => status_json(folder(), me())?,
+        })?
         0
     } catch {
         e => {
@@ -91,7 +96,7 @@ priv fn label(arg: str) -> str {
 priv fn requested(word: str) -> Kind { match word { "high" => .High, "low" => .Low, _ => .Normal } }
 
 /// Returns once the command may start.
-priv fn wait_turn(dir: str, args: Vec<str>, from: str) -> Place
+priv fn wait_turn(dir: str, args: Vec<str>, from: str, owner: str) -> Place
     needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Processor } fails { std.sys.IoError } {
     // Without its folder, which could hold a space and so end up as the program's name.
     let words = args.clone()
@@ -100,9 +105,11 @@ priv fn wait_turn(dir: str, args: Vec<str>, from: str) -> Place
     // A name from the caller, as one word: `bash step.sh` says little in the log.
     if std.sys.Env.var_non_empty("TURN_NAME") is .Some(name) { words[0] = one_word(name) }
     let command = std.text.join(words, " ")
-    if std.sys.Stdio.is_tty(0) { return enter(dir, .Terminal, command, from)? }
-    let place = enter(dir, requested(std.sys.Env.var("TURN") ?? ""), command, "")?
+    let typed = std.sys.Stdio.is_tty(0)
+    let place = if typed { enter(dir, .Terminal, command, from)? } else { enter(dir, requested(std.sys.Env.var("TURN") ?? ""), command, "")? }
     errdefer place.leave()
+    place.sign(owner)
+    if typed { return place }
     let told: Option<u64> = .None
     while look(dir, place)? is .Wait { ahead, running } {
         if told != .Some(ahead) {

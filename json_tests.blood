@@ -1,0 +1,62 @@
+namespace turn
+
+test "json: running ones first, then the waiting ones as they would start" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Quiet } {
+        begin()?
+        let empty = status_json(DIR, "1 here")?
+        assert empty == "{\"version\":1,\"places\":9,\"commands\":[],\"day\":{\"commands\":0,\"waited\":0,\"median_wait_ms\":null}}\n"
+        let low = enter(DIR, .Low, "b", "")?
+        defer low.leave()
+        low.sign("12 elsewhere")
+        let typed = enter(DIR, .Terminal, "say \"hi\" \\ é", "zsh")?
+        defer typed.leave()
+        typed.sign("13 here")
+        let high = enter(DIR, .High, "/bin/c d", "")?
+        defer high.leave()
+        high.sign("14 here")
+        assert parse(1, "waits low\nmake it\n7 -") is .Some(t) && t.command == "make it" && t.owner == "7 -"
+        let unsigned = enter(DIR, .Normal, "e", "")?
+        defer unsigned.leave()
+        std.sys.Clock.Test.advance(std.time.millis(1500))
+        let answer = status_json(DIR, "99 here")?
+        assert answer.ends_with("}\n") && answer.lines().len() == 1
+        let a: Answer = std.json.decode(answer)?
+        let seen: Vec<str> = []
+        for c in a.commands {
+            let pid = if c.pid is .Some(n) { "$n" } else { "-" }
+            let ahead = if c.ahead is .Some(n) { "$n" } else { "-" }
+            seen.push("$pid ${c.state} ${c.rank} $ahead ${c.program}: ${c.command}")
+        }
+        assert seen == [
+            "13 running terminal - say: say \"hi\" \\ é (zsh)",
+            "14 waiting high 0 c: /bin/c d",
+            "- waiting normal 1 e: e",
+            "- waiting low 2 b: b",
+        ]
+        assert a.commands[1].id == "${high.arrived}"
+        assert a.commands[1].arrived_ms == (std.sys.Clock.wall().ns - (std.sys.Clock.now() - high.arrived).to_i64()) / 1_000_000
+        // The line for people stays as it was.
+        assert status(DIR)?.contains("0 ahead: /bin/c d\n")
+    }
+}
+
+test "json: a process number counts only in its own space" {
+    assert pid_for("1 -", "7 -") == .Some(7)
+    assert pid_for("1 pid:[2]", "7 pid:[2]") == .Some(7)
+    for owner in ["", "7", "7 pid:[3]", "x pid:[2]", "-7 pid:[2]", "7 pid:[2] 8"] { assert pid_for("1 pid:[2]", owner) == .None }
+}
+
+test "json: the last day counts from a moment on, with the middle of the real waits" {
+    let log = """
+        2026-01-01T03:04:04Z low old waited 50.0s ran 2.0s exit 0 cpu 3.0s
+        2026-01-01T03:04:05Z low a waited 3.0s ran 2.0s exit 0 cpu 3.0s
+        2026-01-02T03:04:05Z high a waited 0.9s ran 2.0s exit 0 cpu 3.0s
+        2026-01-02T03:04:05Z high a waited 1.0s ran 2.0s exit 0 cpu 3.0s
+        2026-01-02T03:04:05Z terminal a waited 0.0s ran 2.0s exit 0 cpu 3.0s: zsh
+        2026-01-02T03:04:05Z normal a waited 20.5s ran 2.0s exit 0 cpu 3.0s
+        2026-01-02T03:04:05Z normal a stopped waiting within 75s
+        2026-01-02T03:04
+        """
+    assert last_day(log, "2026-01-01T03:04:05Z") == Day { commands: 5, waited: 3, median_wait_ms: .Some(3000) }
+    assert last_day(log, "2027-01-01T03:04:05Z") == Day {}
+}

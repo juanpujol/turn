@@ -216,6 +216,13 @@ cli() {
     check "stats before the first command" "$("$turn" stats 2>&1)" "nothing to sum up yet"
     XDG_RUNTIME_DIR=$PWD/missing "$turn" status 2>err
     check "status reports a broken queue" "$? $(grep -c 'no status' err)" "1 1"
+    out=$(XDG_RUNTIME_DIR=$PWD/missing "$turn" status --json 2>err)
+    check "so does its JSON, with nothing on stdout" "$? $out$(grep -c 'no status' err)" "1 1"
+    "$turn" sleep 2 &
+    sees "running.*sleep 2"
+    check "JSON tells the process of turn" "$("$turn" status --json | grep -c "\"pid\":$!,\"state\":\"running\",\"rank\":\"normal\".*\"command\":\"sleep 2\"")" 1
+    wait
+    check "JSON of an empty queue, with the day" "$("$turn" status --json | grep -c '"commands":\[\],"day":{"commands":1,"waited":0,"median_wait_ms":null}}$')" 1
     printf '%s\n' '#!/bin/sh' 'printf "<%s>\n" "$@"' >status
     chmod +x status
     check "status with arguments runs the program, keeping empty and spaced arguments" \
@@ -410,7 +417,7 @@ names() {
     hold
     "$turn" 'API_KEY=value' cmd 2>err & waiter=$!
     sees 'waiting.*API_KEY'
-    check "a mistaken assignment puts only its name in the ticket" "$(tail -1 "$(grep -l API_KEY turn/[0-9]*)")" API_KEY
+    check "a mistaken assignment puts only its name in the ticket" "$(sed -n 2p "$(grep -l API_KEY turn/[0-9]*)")" API_KEY
     free
     wait "$waiter"
     check "the failed command keeps its code without printing or logging the value" "$? $(grep -c value err turn/log | cut -d: -f2 | xargs) $(tail -1 turn/log | cut -d' ' -f3)" "127 0 0 API_KEY"

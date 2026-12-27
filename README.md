@@ -54,7 +54,7 @@ TURN=high turn npm test  # someone waits for this one
 TURN=low turn make docs  # this one can wait
 ```
 
-`turn status` shows what runs and what waits. `turn stats` sums up the last 4 MB of the log.
+`turn status` shows what runs and what waits. `turn stats` sums up the last 4 MB of the log. For other programs there is [JSON](#json).
 
 **Two commands can run even on a busy processor.** Each further start needs two seconds with no other start and at least a quarter of the processor idle on average.
 
@@ -88,6 +88,32 @@ Give every agent the same writable `$XDG_RUNTIME_DIR/turn` folder. If `XDG_RUNTI
 - Nested commands and those that ran without a place get no line. Failed log writes are lost.
 
 To measure the effect on work outside the queue, run `./probe.sh LABEL >>probe.log` every few minutes, by turns with and without `turn`, and compare.
+
+## JSON
+
+`turn status --json` prints one line for other programs. Here it is spread out:
+
+```json
+{
+  "version": 1,
+  "places": 5,
+  "commands": [
+    {"id": "1208706", "pid": 4711, "state": "running", "rank": "normal", "arrived_ms": 1798381200000, "ahead": null, "command": "npm test", "program": "npm"},
+    {"id": "1208951", "pid": null, "state": "waiting", "rank": "high", "arrived_ms": 1798381203500, "ahead": 0, "command": "make", "program": "make"}
+  ],
+  "day": {"commands": 412, "waited": 96, "median_wait_ms": 14000}
+}
+```
+
+- `version` changes when a field goes or gets another meaning. New fields can come at any time.
+- `places` is the most that can run together. A busy processor allows fewer. Commands of rank `terminal` take no place.
+- `commands` has the running ones first, by arrival, then the waiting ones in the order they would start now.
+- `id` stays the same from arrival to end. `arrived_ms` is Unix time and can differ a little from call to call.
+- `pid` is the process of `turn` itself. It is `null` when that runs in another container, or a version before this one started it.
+- `command` can hold secrets from the arguments. `program` is the name alone. `TURN_NAME` replaces that name in both and leaves the arguments.
+- `day` counts the commands in the log that arrived in the last 24 hours and have ended. `waited` counts those that waited a second or more, and `median_wait_ms` is the middle of their waits, `null` without any. It looks at no more than the last 4 MB.
+- Versions before this one would run a program called `status` instead. Check first that `turn` without arguments mentions `--json`.
+- An empty queue is an answer like any other. If the queue cannot be read, the exit code is 1 and stderr says why.
 
 ## Compare rules
 

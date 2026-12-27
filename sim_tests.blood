@@ -506,7 +506,7 @@ priv fn live(me: u64) needs { World, std.sim.Disk } {
     // `Numbers` is outside: when it kills, the true disk has to close the files.
     let place: Option<Place> = provide { Numbers(me) } { provide { Files(me), std.sys.SimFs, Time(me), std.sys.Env.Test, Screen(kind == .Terminal) } {
         std.sys.Env.Test.set("TURN", kind.word())
-        try { .Some(wait_turn(HOME, ["job$me"], "")?) } catch { _ => .None }
+        try { .Some(wait_turn(HOME, ["job$me"], "", "$me")?) } catch { _ => .None }
     } }
     // The last chance to be killed or paused before the command starts.
     let _ = call(me)

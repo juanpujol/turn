@@ -1,7 +1,7 @@
 /// The queue on disk: a folder with one locked ticket file per command, and `log`.
 ///
 /// A ticket file is named by when its command arrived and holds `waits KIND` or `runs. KIND`, then
-/// the command. Its owner keeps it locked, so a free lock means the owner is gone. Tickets are read
+/// the command, then `me` of its owner. The owner keeps it locked, so a free lock means it is gone. Tickets are read
 /// and changed only while holding the folder's own lock, `.queue.lock`.
 ///
 /// A command that ends removes its ticket and writes its line in `log`. For one whose owner is gone,
@@ -98,6 +98,11 @@ pub fn enter(dir: str, kind: Kind, command: str, from: str) -> Place
     Place { arrived, file }
 }
 
+/// Adds to the ticket whose it is. Only `status --json` tells it, so trouble does not matter.
+pub fn Place.sign(p: Place, owner: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.write_at(p.file, std.sys.Fs.size(p.file)?, "\n$owner")? }
+}
+
 /// Gives the place back and writes the command's line in `log`.
 pub fn Place.finish(move p: Place, dir: str, started: u64, code: u8, cpu: u64, from: str)
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -146,12 +151,17 @@ pub fn look(dir: str, me: Place) -> Look needs { std.sys.Fs, std.sys.Clock, Proc
     .Wait { ahead: ahead(all, all[i], now), running: std.text.join(names, ", ") }
 }
 
-/// One line per command, running ones first.
-pub fn status(dir: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+/// Every live ticket, and what time it was.
+pub fn line(dir: str) -> (Vec<Ticket>, u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let guard = lock(dir)?
     defer guard.release()
     let all = tickets(dir)?
-    let now = std.sys.Clock.now()
+    (all, std.sys.Clock.now())
+}
+
+/// One line per command, running ones first.
+pub fn status(dir: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let (all, now) = line(dir)?
     let runs = ""
     let waits = ""
     for t in all {
@@ -209,7 +219,9 @@ priv fn parse(arrived: u64, text: str) -> Option<Ticket> {
         "terminal" if running => .Terminal,
         _ => return .None,
     }
-    .Some(Ticket { arrived, kind, running, command: text[end + 1..].clone() })
+    let lines = text[end + 1..].clone()
+    let stop = lines.find("\n") ?? lines.len()
+    .Some(Ticket { arrived, kind, running, command: lines[..stop].clone(), owner: lines[stop..].trim().clone() })
 }
 
 /// The end of `log`, at most the last four million bytes, "" when there is none.
