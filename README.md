@@ -97,7 +97,7 @@ The model guesses outside work and treats each command's average processor use a
 
 ## Build it yourself
 
-Use Git, [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and Clang 16 or newer. For `prove.sh` also install Bash, Perl, `script` and a `timeout` that supports `-k`. Run these commands from the repository root.
+Use Git, [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and Clang 16 or newer. For `prove.sh` also install Bash, Perl, `script` and a `timeout` that supports `-k`. Run these commands from the repository root.
 
 ```sh
 blood pkg fetch

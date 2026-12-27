@@ -1,7 +1,7 @@
 Package {
     name: "turn"
     entry: "turn.main"
-    toolchain: "0.0.23"
+    toolchain: "0.0.25"
     test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi { symbols: ["confstr", "getrusage", "host_statistics", "mach_host_self", "proc_pidinfo"] }
 }
