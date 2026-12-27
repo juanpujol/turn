@@ -28,18 +28,21 @@ struct Process { parent: str = "", name: str = "" }
 
 /// The queue folder, or "" when the system does not say which is the user's own.
 pub fn folder() -> str needs { std.sys.Fs, std.sys.Env, System } {
-    let base = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? user_folder()
-    if base.is_empty() { "" } else { "$base/turn" }
-}
-
-priv fn user_folder() -> str needs { std.sys.Fs, System } {
+    if std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(base) { return "$base/turn" }
     if std.os.target() is .MacOs {
         let path: [u8; 1024] = [0; 1024]
         // The size it needs, 0 when it fails.
         let size = System.confstr(USER_TEMP_DIR, mut path, 1024)
-        return if size > 0 && size <= 1024 { text(path) } else { "" }
+        return if size > 0 && size <= 1024 { "${text(path)}/turn" } else { "" }
     }
-    "/run/user/${field(status_of("self"), "Uid:")}"
+    linux_folder(field(status_of("self"), "Uid:"))
+}
+
+/// The queue folder of user `uid` on Linux. Containers and some servers have no folder per user:
+/// there it is one in /tmp. Like any other it must be a real one that only its owner can enter.
+priv fn linux_folder(uid: str) -> str needs { std.sys.Fs } {
+    if uid.is_empty() { return "" }
+    if std.sys.Fs.exists("/run/user/$uid") ?? false { "/run/user/$uid/turn" } else { "/tmp/turn-$uid" }
 }
 
 /// The names of all parent processes, nearest first.

@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/juanpujol/turn/main/install.sh | sh
 
 The installer gets the latest full release for Linux x86-64 or macOS 15+ on Apple silicon. It puts one program in `~/.local/bin`. It needs no password and no background service. If you use a pre-release, the installer takes you back to the older full release.
 
-If the installer prints a PATH line, run it now. A noninteractive `bash -c` can skip both `.profile` and `.bashrc`. If an agent still cannot find `turn`, use `"$HOME/.local/bin/turn"` in its instructions.
+If the installer prints a PATH line, add it to your shell's startup file. Many agents start shells that never read that file. If an agent cannot find `turn`, use `"$HOME/.local/bin/turn"` in its instructions.
 
 To update, run the installer again while the queue is empty. To remove it, delete `~/.local/bin/turn` and undo any PATH change.
 
@@ -68,7 +68,7 @@ A missing command returns 127, one that cannot start 126, and death by a signal 
 
 ## Queue folder
 
-Give every agent the same writable `$XDG_RUNTIME_DIR/turn` folder. If `XDG_RUNTIME_DIR` is unset, the default is `/run/user/<uid>/turn` on Linux and `turn` in the folder printed by `getconf DARWIN_USER_TEMP_DIR` on macOS. If a sandbox blocks access, `turn` warns and runs without a place.
+Give every agent the same writable `$XDG_RUNTIME_DIR/turn` folder. If `XDG_RUNTIME_DIR` is unset, the default is `/run/user/<uid>/turn` on Linux, or `/tmp/turn-<uid>` where `/run/user/<uid>` does not exist, as in many containers, and `turn` in the folder printed by `getconf DARWIN_USER_TEMP_DIR` on macOS. If a sandbox blocks access, `turn` warns and runs without a place.
 
 ## Log
 

@@ -12,13 +12,9 @@ Only if the download succeeds, read the file at the printed path, then run it wi
 
 ## 2. Check the path
 
-If the installer prints the following line, run it now.
+Run `command -v turn` the way you normally run commands.
 
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-Check in a fresh agent command with `bash -c 'command -v turn'` or `zsh -c 'command -v turn'`. A noninteractive Bash can skip both `~/.profile` and `~/.bashrc`. If the agent cannot find the installed program, use `"$HOME/.local/bin/turn"` wherever the steps below call `turn`, including inside the quoted command in step 4. Ask before changing any shell startup file.
+If it prints nothing, write `"$HOME/.local/bin/turn"` instead of `turn` everywhere below: in the text of step 3, in all its examples, and twice in step 4. This works without changing a shell startup file. Many agents start a fresh shell for each command and never read those files.
 
 ## 3. Tell the agents
 
@@ -47,8 +43,10 @@ turn sh -c 'turn status'
 
 - `running normal` means the command used the queue. Older versions say `running other`.
 - `running terminal` means the command skipped the queue. Try `turn sh -c 'turn status' </dev/null` to check the example in step 3.
-- `running without a place` can mean a sandbox blocks the queue folder. Tell the user which folder the message names. All agents need the same writable folder.
+- `running without a place` can mean a sandbox blocks the queue folder. Tell the user which folder the message names. All agents need the same writable folder. If `XDG_RUNTIME_DIR` names a folder that does not exist, that is the cause.
+
+If neither `running normal` nor the `</dev/null` form works, the setup has failed: commands still run, but nothing takes turns. Remove the text from step 3 again and say so in your report.
 
 ## 5. Report
 
-Tell the user what you installed, which files you changed and which check passed. Remind the user to restart open agents to load the new instructions. To undo the setup, delete `~/.local/bin/turn`, remove the added text and undo any PATH changes.
+Tell the user what you installed, which files you changed and what the check printed. Remind the user to restart open agents to load the new instructions. To undo the setup, delete `~/.local/bin/turn`, remove the added text and undo any PATH changes.

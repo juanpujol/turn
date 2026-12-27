@@ -2,6 +2,12 @@
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org), versions follow [Semantic Versioning](https://semver.org).
 
+## [0.3.1](https://github.com/juanpujol/turn/compare/v0.3.0...v0.3.1) (2026-12-27)
+
+### Bug Fixes
+
+- the queue works where Linux has no `/run/user/<uid>`, as in many containers. It then uses `/tmp/turn-<uid>`. Before, commands ran without waiting
+
 ## [0.3.0](https://github.com/juanpujol/turn/compare/v0.2.0...v0.3.0) (2026-12-27)
 
 ### Breaking changes

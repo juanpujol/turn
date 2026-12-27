@@ -1,0 +1,11 @@
+namespace turn
+
+test "without a folder per user the queue is in /tmp" {
+    provide { std.sys.MemFs } {
+        assert linux_folder("7") == "/tmp/turn-7"
+        std.sys.Fs.make_dir_all("/run/user/7")?
+        assert linux_folder("7") == "/run/user/7/turn"
+        assert linux_folder("8") == "/tmp/turn-8"
+        assert linux_folder("") == ""
+    }
+}
